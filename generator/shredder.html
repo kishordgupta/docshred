@@ -1,0 +1,1102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Virtual Paper Shredder</title>
+<!--
+  Virtual paper shredder, in plain JavaScript (no build step, no install).
+
+  Prints a PDF, or text you type, on A4 paper (210 x 297 mm), feeds each sheet
+  into a virtual shredder at a slightly random angle, and cuts it into strips
+  or particles that curl like real paper (bent and twisted in 3D, lit from the
+  upper left). Every piece can be downloaded as a PNG in one ZIP, together
+  with manifest.json (where each piece came from) and, for text, the A4 PDF
+  that was made from it.
+
+  Open this file in any modern browser. Text works offline; PDF input loads
+  PDF.js from cdn.jsdelivr.net the first time it is used.
+-->
+<style>
+  :root {
+    --bg: #f4f3ef; --panel: #fff; --ink: #1d1f23; --muted: #686c73;
+    --line: #dddbd4; --accent: #b8322a; --stage: #2c2e32;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         color: var(--ink); background: var(--bg); }
+  header { padding: 20px 24px 6px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  main { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 20px;
+         padding: 14px 24px 24px; align-items: start; }
+  @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
+
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  fieldset { border: 0; padding: 0; margin: 16px 0 0; }
+  legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
+  label { display: block; margin: 8px 0 3px; color: var(--muted); font-size: 13px; }
+  input, select, textarea { width: 100%; font: inherit; padding: 6px 8px; border: 1px solid var(--line);
+         border-radius: 6px; background: #fff; color: var(--ink); }
+  input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible {
+         outline: 2px solid var(--accent); outline-offset: 1px; }
+  textarea { min-height: 150px; resize: vertical; font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+  .check { display: flex; align-items: center; gap: 8px; color: var(--ink); margin-top: 12px; }
+  .check input { width: auto; margin: 0; }
+
+  .tabs { display: flex; gap: 4px; padding: 3px; background: var(--bg); border-radius: 8px; margin-bottom: 12px; }
+  .tabs button { flex: 1; font: inherit; padding: 6px; border: 0; border-radius: 6px; background: transparent;
+         color: var(--muted); cursor: pointer; }
+  .tabs button[aria-selected="true"] { background: #fff; color: var(--ink); font-weight: 600;
+         box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  #drop { display: block; margin: 0; border: 2px dashed var(--line); border-radius: 8px; padding: 22px 12px;
+         text-align: center; color: var(--muted); cursor: pointer; }
+  #drop strong { color: var(--ink); }
+  #drop.over { border-color: var(--accent); background: #fbf3f2; }
+  #fileName { display: block; margin-top: 6px; font-size: 13px; }
+
+  button.primary { width: 100%; margin-top: 18px; padding: 10px; font: inherit; font-weight: 600; font-size: 15px;
+         color: #fff; background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { min-height: 20px; margin-top: 10px; color: var(--muted); }
+  #status.error { color: var(--accent); }
+
+  .viewer { background: var(--stage); border-radius: 10px; padding: 12px; color: #d9dadc; min-height: 70vh;
+         display: flex; flex-direction: column; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+  .bar label { display: flex; align-items: center; gap: 6px; margin: 0; color: inherit; }
+  .bar select { width: auto; padding: 4px 6px; }
+  .seg { display: inline-flex; border: 1px solid #55585e; border-radius: 6px; overflow: hidden; }
+  .seg button, .bar > button { font: inherit; padding: 4px 10px; border: 0; background: transparent;
+         color: inherit; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: #e9e8e4; color: var(--ink); }
+  .bar > button { border: 1px solid #55585e; border-radius: 6px; }
+  .bar > button:not(:disabled):hover, .seg button:hover { background: #3d4045; }
+  .seg button[aria-pressed="true"]:hover { background: #e9e8e4; }
+  #summary { color: #a9abb0; margin-right: auto; }
+  .stage { flex: 1; display: grid; place-items: center; min-height: 0; }
+  #view { max-width: 100%; max-height: 78vh; display: block; }
+  #empty { color: #8d9096; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Virtual paper shredder</h1>
+  <p>Prints a PDF or your text on A4 paper, shreds it like a real shredder, and gives you every piece as a PNG.</p>
+</header>
+
+<main>
+<form id="form" class="panel" autocomplete="off">
+  <div class="tabs" role="tablist" aria-label="What to shred">
+    <button type="button" role="tab" id="tab-pdf" aria-selected="true" aria-controls="src-pdf">PDF file</button>
+    <button type="button" role="tab" id="tab-text" aria-selected="false" aria-controls="src-text">Text</button>
+  </div>
+
+  <section id="src-pdf" role="tabpanel" aria-labelledby="tab-pdf">
+    <label id="drop" for="file">
+      <strong>Drop a PDF here</strong> or click to choose
+      <span id="fileName">A text file works too</span>
+    </label>
+    <input type="file" id="file" accept=".pdf,application/pdf,.txt,.md,text/plain" hidden>
+  </section>
+
+  <section id="src-text" role="tabpanel" aria-labelledby="tab-text" hidden>
+    <label for="text" style="margin-top:0">Text to print</label>
+    <textarea id="text" placeholder="Type or paste the text to print and shred…"></textarea>
+    <div class="row">
+      <div><label for="font">Font</label>
+        <select id="font"><option value="serif">Serif</option><option value="sans">Sans</option>
+          <option value="mono">Typewriter</option></select></div>
+      <div><label for="fontSize">Size (pt)</label>
+        <input id="fontSize" type="number" min="4" max="200" step="0.5" value="12"></div>
+    </div>
+  </section>
+
+  <fieldset>
+    <legend>Shredder</legend>
+    <select id="mode" aria-label="Shredder type">
+      <option value="strip">Strip-cut: 6 mm strips</option>
+      <option value="cross">Cross-cut: 4 × 40 mm</option>
+      <option value="micro">Micro-cut: 2 × 15 mm</option>
+      <option value="custom">Custom size…</option>
+    </select>
+    <div class="row" id="customRow" hidden>
+      <div><label for="cutW">Width (mm)</label><input id="cutW" type="number" min="0.5" step="0.5" value="5"></div>
+      <div><label for="cutL">Length (mm)</label><input id="cutL" type="number" min="1" step="1" value="25"
+           placeholder="blank = strips"></div>
+    </div>
+    <label for="curl">Paper curl</label>
+    <select id="curl">
+      <option value="off">Flat</option>
+      <option value="light">Light</option>
+      <option value="natural" selected>Natural</option>
+      <option value="strong">Strong</option>
+    </select>
+  </fieldset>
+
+  <fieldset>
+    <legend>Options</legend>
+    <div class="row">
+      <div><label for="pages">Pages</label><input id="pages" placeholder="all, or 1,3-5"></div>
+      <div><label for="dpi">Resolution (dpi)</label>
+        <select id="dpi"><option>100</option><option>150</option><option selected>200</option><option>300</option></select></div>
+      <div><label for="skew">Max feed angle (°)</label><input id="skew" type="number" min="0" max="15" step="0.5" value="1.5"></div>
+      <div><label for="seed">Seed</label><input id="seed" type="number" min="0" placeholder="random"></div>
+    </div>
+    <label for="bg">Piece background</label>
+    <select id="bg"><option value="transparent">Transparent</option><option value="#ffffff">White</option>
+      <option value="#000000">Black</option></select>
+    <label class="check"><input type="checkbox" id="shuffle"> Number pieces in random order</label>
+  </fieldset>
+
+  <button class="primary" id="go" type="submit">Shred it</button>
+  <div id="status" role="status" aria-live="polite"></div>
+</form>
+
+<section class="viewer" aria-label="Result">
+  <div class="bar">
+    <label>Page <select id="pageSel" disabled></select></label>
+    <div class="seg" role="group" aria-label="View">
+      <button type="button" data-view="pile" aria-pressed="true">Pile</button>
+      <button type="button" data-view="exploded" aria-pressed="false">Pieces in place</button>
+    </div>
+    <span id="summary"></span>
+    <button type="button" id="downloadPdf" hidden>Download PDF</button>
+    <button type="button" id="download" disabled>Download ZIP</button>
+  </div>
+  <div class="stage">
+    <img id="view" alt="" hidden>
+    <p id="empty">Your shredded pages will appear here.</p>
+  </div>
+</section>
+</main>
+
+<script type="module">
+// ------------------------------------------------------------- settings --
+
+const A4_MM = [210, 297];
+const MODES = { strip: [6, null], cross: [4, 40], micro: [2, 15] };  // width, length in mm (DIN 66399 P-2/P-4/P-5)
+const PAPER = [251, 250, 246];        // slightly warm office paper
+const BACK = [243, 242, 239];        // the blank back of a piece
+const CROSS_SLANT_DEG = 8;            // cross cuts are torn by hooked blades, never quite square
+const MIN_PIECE_MM2 = 1;              // anything smaller is dust
+const TEXT_MARGIN_MM = 20;
+const MAX_TEXT_PAGES = 1000;
+const PREVIEW_BG = '#2c2e32';
+const PREVIEW_MAX = 1800;
+const FONT_STACKS = {
+  serif: '"Times New Roman", Times, "Noto Serif", serif',
+  sans: 'Helvetica, Arial, "Noto Sans", sans-serif',
+  mono: '"Courier New", Courier, monospace',
+};
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+
+// -------------------------------------------------------------- helpers --
+
+const $ = id => document.getElementById(id);
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+const pad = (n, w) => String(n).padStart(w, '0');
+const tick = () => new Promise(r => setTimeout(r, 0));
+const a4Px = dpi => A4_MM.map(mm => Math.round(mm / 25.4 * dpi));
+
+function makeCanvas(w, h) {
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w));
+  c.height = Math.max(1, Math.round(h));
+  return c;
+}
+const ctx2d = c => c.getContext('2d', { willReadFrequently: true });
+const toBlob = (c, type, q) => new Promise((ok, fail) =>
+  c.toBlob(b => b ? ok(b) : fail(new Error('The browser could not encode an image')), type, q));
+
+// Seeded random numbers (mulberry32), so the same seed gives the same shred.
+function makeRng(seed) {
+  let s = seed >>> 0, spare = null;
+  const random = () => {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return {
+    random,
+    uniform: (a, b) => a + (b - a) * random(),
+    normal(mu = 0, sd = 1) {
+      if (spare !== null) { const v = spare; spare = null; return mu + sd * v; }
+      let u, v, r;
+      do { u = random() * 2 - 1; v = random() * 2 - 1; r = u * u + v * v; } while (r === 0 || r >= 1);
+      const f = Math.sqrt(-2 * Math.log(r) / r);
+      spare = v * f;
+      return mu + sd * u * f;
+    },
+    permutation(n) {
+      const a = Array.from({ length: n }, (_, i) => i);
+      for (let i = n - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+      return a;
+    },
+  };
+}
+
+function parsePages(spec, count) {
+  spec = (spec || '').trim();
+  if (!spec || spec.toLowerCase() === 'all') return [...Array(count).keys()];
+  const pages = [];
+  for (let part of spec.split(',')) {
+    part = part.trim();
+    if (!part) continue;
+    const m = part.match(/^(\d*)\s*-\s*(\d*)$/);
+    if (m) {
+      const a = m[1] ? +m[1] : 1, b = m[2] ? +m[2] : count;
+      if (a < 1 || b > count || a > b) throw new Error(`Pages ${part} are outside 1-${count}`);
+      for (let p = a; p <= b; p++) pages.push(p);
+    } else if (/^\d+$/.test(part)) {
+      if (+part < 1 || +part > count) throw new Error(`Page ${part} is outside 1-${count}`);
+      pages.push(+part);
+    } else {
+      throw new Error(`Could not read pages "${spec}"; use something like 1,3-5`);
+    }
+  }
+  if (!pages.length) throw new Error('No pages selected');
+  return [...new Set(pages)].map(p => p - 1);
+}
+
+// ------------------------------------------------------------- printing --
+
+let pdfjsLib = null;
+async function loadPdfJs() {
+  if (!pdfjsLib) {
+    try {
+      pdfjsLib = await import(PDFJS + 'pdf.min.mjs');
+    } catch {
+      throw new Error('Could not load PDF.js. PDF input needs an internet connection the first time; text works offline.');
+    }
+    pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
+  }
+  return pdfjsLib;
+}
+
+// Render a PDF page onto an A4 sheet, fit to page like a printer would.
+async function renderPdfPage(page, dpi) {
+  const [W, H] = a4Px(dpi);
+  const base = page.getViewport({ scale: 1 });
+  const rotation = (page.rotate + (base.width > base.height ? 90 : 0)) % 360;  // printers auto-rotate landscape
+  const unit = page.getViewport({ scale: 1, rotation });
+  const vp = page.getViewport({ scale: Math.min(W / unit.width, H / unit.height), rotation });
+  const tmp = makeCanvas(Math.ceil(vp.width), Math.ceil(vp.height));
+  const tctx = tmp.getContext('2d');
+  tctx.fillStyle = '#fff';
+  tctx.fillRect(0, 0, tmp.width, tmp.height);
+  await page.render({ canvasContext: tctx, viewport: vp }).promise;
+  const sheet = makeCanvas(W, H), sctx = sheet.getContext('2d');
+  sctx.fillStyle = '#fff';
+  sctx.fillRect(0, 0, W, H);
+  sctx.drawImage(tmp, Math.floor((W - tmp.width) / 2), Math.floor((H - tmp.height) / 2));
+  return sheet;
+}
+
+// Lay plain text out on A4 pages, keeping its line breaks and indents.
+// The browser's own fonts cover Hindi, Chinese, Arabic, emoji and so on.
+function layoutText(text, dpi, font, sizePt) {
+  const [W, H] = a4Px(dpi);
+  const margin = TEXT_MARGIN_MM / 25.4 * dpi;
+  const fontPx = sizePt * dpi / 72, lineH = fontPx * 1.35;
+  const css = `${fontPx}px ${FONT_STACKS[font]}`;
+  const meas = makeCanvas(1, 1).getContext('2d');
+  meas.font = css;
+  const maxW = W - 2 * margin;
+  const fits = s => meas.measureText(s).width <= maxW;
+
+  const lines = [];
+  for (const raw of text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n')) {
+    let line = '';
+    for (const tok of raw.match(/\s+|\S+/g) || []) {
+      if (fits(line + tok)) { line += tok; continue; }
+      if (/^\s/.test(tok)) { lines.push(line); line = ''; continue; }      // wrap at the space
+      if (line.trim()) { lines.push(line.trimEnd()); line = ''; }
+      if (fits(line + tok)) { line += tok; continue; }
+      for (const ch of tok) {                                             // word wider than the page
+        if (line && !fits(line + ch)) { lines.push(line); line = ''; }
+        line += ch;
+      }
+    }
+    lines.push(line);
+  }
+  while (lines.length > 1 && !lines[lines.length - 1].trim()) lines.pop();
+
+  const perPage = Math.max(1, Math.floor((H - 2 * margin) / lineH));
+  const count = Math.ceil(lines.length / perPage);
+  if (count > MAX_TEXT_PAGES) throw new Error(`The text needs more than ${MAX_TEXT_PAGES} pages; split it up first`);
+  return {
+    count,
+    render(i) {
+      const c = makeCanvas(W, H), ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#000';
+      ctx.font = css;
+      lines.slice(i * perPage, (i + 1) * perPage)
+        .forEach((ln, k) => ctx.fillText(ln, margin, margin + k * lineH + fontPx * 0.95));
+      return c;
+    },
+  };
+}
+
+// A minimal PDF writer: one full-page JPEG per A4 page.
+async function pagesToPdf(count, render, onPage) {
+  const enc = new TextEncoder(), chunks = [], offsets = [];
+  let pos = 0;
+  const push = d => { const b = typeof d === 'string' ? enc.encode(d) : d; chunks.push(b); pos += b.length; };
+  const obj = (n, ...parts) => { offsets[n] = pos; push(`${n} 0 obj\n`); parts.forEach(push); push('\nendobj\n'); };
+  const [PW, PH] = [595.28, 841.89];
+
+  push('%PDF-1.4\n%âãÏÓ\n');
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  const kids = Array.from({ length: count }, (_, i) => `${3 + 3 * i} 0 R`).join(' ');
+  obj(2, `<< /Type /Pages /Kids [${kids}] /Count ${count} >>`);
+  for (let i = 0; i < count; i++) {
+    const c = render(i);
+    const jpg = new Uint8Array(await (await toBlob(c, 'image/jpeg', 0.92)).arrayBuffer());
+    const n = 3 + 3 * i, draw = `q ${PW} 0 0 ${PH} 0 0 cm /Im0 Do Q`;
+    obj(n, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] ` +
+           `/Resources << /XObject << /Im0 ${n + 2} 0 R >> >> /Contents ${n + 1} 0 R >>`);
+    obj(n + 1, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
+    obj(n + 2, `<< /Type /XObject /Subtype /Image /Width ${c.width} /Height ${c.height} /ColorSpace /DeviceRGB ` +
+               `/BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`, jpg, '\nendstream');
+    onPage?.(i);
+    await tick();
+  }
+  const total = 3 + 3 * count, xref = pos;
+  let x = `xref\n0 ${total}\n0000000000 65535 f \n`;
+  for (let k = 1; k < total; k++) x += `${pad(offsets[k], 10)} 00000 n \n`;
+  push(`${x}trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(chunks, { type: 'application/pdf' });
+}
+
+// Multiply the page onto off-white paper with a faint grain; toner is never pure black.
+function printOnPaper(sheet, rng) {
+  const W = sheet.width, H = sheet.height;
+  const out = makeCanvas(W, H), ctx = ctx2d(out);
+  ctx.drawImage(sheet, 0, 0);
+  const img = ctx.getImageData(0, 0, W, H), d = img.data;
+  const bw = Math.max(2, Math.floor(W / 12)), bh = Math.max(2, Math.floor(H / 12));
+  const blot = new Float32Array(bw * bh).map(() => rng.normal());
+  const sx = (bw - 1) / Math.max(1, W - 1), sy = (bh - 1) / Math.max(1, H - 1);
+  for (let y = 0; y < H; y++) {
+    const fy = y * sy, y0 = Math.min(bh - 2, Math.floor(fy)), ty = fy - y0;
+    for (let x = 0; x < W; x++) {
+      const fx = x * sx, x0 = Math.min(bw - 2, Math.floor(fx)), tx = fx - x0, k = y0 * bw + x0;
+      const b = (blot[k] * (1 - tx) + blot[k + 1] * tx) * (1 - ty) + (blot[k + bw] * (1 - tx) + blot[k + bw + 1] * tx) * ty;
+      const g = 1.6 * b + rng.normal(), i = (y * W + x) * 4;
+      for (let c = 0; c < 3; c++) d[i + c] = (PAPER[c] + g) * (0.06 + 0.94 * d[i + c] / 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return out;
+}
+
+// Rotate the sheet by the feed angle; the canvas alpha is the paper outline.
+function feed(sheet, angleDeg) {
+  const a = angleDeg * Math.PI / 180, W = sheet.width, H = sheet.height;
+  const cw = Math.ceil(Math.abs(W * Math.cos(a)) + Math.abs(H * Math.sin(a)));
+  const ch = Math.ceil(Math.abs(W * Math.sin(a)) + Math.abs(H * Math.cos(a)));
+  const c = makeCanvas(cw, ch), ctx = ctx2d(c);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.translate(cw / 2, ch / 2);
+  ctx.rotate(a);
+  ctx.drawImage(sheet, -W / 2, -H / 2);
+  return ctx.getImageData(0, 0, cw, ch);
+}
+
+// ------------------------------------------------------------ shredding --
+
+// Offsets (px) along a cut line: a slow blade wobble plus fine fibre roughness.
+function cutProfile(n, rng, pxMm, slowMm, roughMm, grainMm) {
+  const out = new Float32Array(n);
+  if (slowMm) {
+    for (let k = 0; k < 3; k++) {
+      const period = rng.uniform(30, 250) * pxMm, amp = rng.uniform(0.3, 1) * slowMm * pxMm / 2;
+      const phase = rng.uniform(0, 2 * Math.PI);
+      for (let i = 0; i < n; i++) out[i] += amp * Math.sin(2 * Math.PI * i / period + phase);
+    }
+  }
+  const k = Math.max(1, Math.round(grainMm * pxMm));
+  const sums = new Float64Array(n + k + 1);
+  for (let i = 0; i < n + k; i++) sums[i + 1] = sums[i] + rng.normal();
+  const rough = new Float32Array(n);
+  let mean = 0, sq = 0;
+  for (let i = 0; i < n; i++) { rough[i] = (sums[i + k] - sums[i]) / k; mean += rough[i]; }
+  mean /= n;
+  for (let i = 0; i < n; i++) sq += (rough[i] - mean) ** 2;
+  const sd = Math.sqrt(sq / n);
+  if (sd > 1e-6) for (let i = 0; i < n; i++) out[i] += (rough[i] - mean) * roughMm * pxMm / sd;
+  return out;
+}
+
+// Cut edges show the white paper core and a few loose fibres.
+function finishPiece(fed, a, aw, ah, ox, oy, rng) {
+  const out = new ImageData(aw, ah), o = out.data, src = fed.data, W = fed.width;
+  for (let y = 0; y < ah; y++) {
+    for (let x = 0; x < aw; x++) {
+      const i = y * aw + x, av = a[i];
+      if (av <= 0) continue;
+      let mn = av;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const yy = y + dy, xx = x + dx;
+        const v = yy < 0 || yy >= ah || xx < 0 || xx >= aw ? 0 : a[yy * aw + xx];
+        if (v < mn) mn = v;
+      }
+      const e = av - mn, si = ((oy + y) * W + ox + x) * 4, oi = i * 4;
+      for (let c = 0; c < 3; c++) o[oi + c] = src[si + c] + (PAPER[c] - src[si + c]) * e * 0.45;
+      o[oi + 3] = 255 * av * (e > 0 ? 1 - e * rng.uniform(0, 0.35) : 1);
+    }
+  }
+  return out;
+}
+
+// Cut the fed sheet into pieces. Neighbouring pieces share their cut lines exactly.
+function shred(fed, rng, pxMm, widthMm, lengthMm) {
+  const W = fed.width, H = fed.height, data = fed.data, w = widthMm * pxMm;
+  const cuts = [];
+  for (let b = rng.uniform(0, w) - w; b < W + w; b += w) {     // blades sit at a random offset on the paper
+    const p = cutProfile(H, rng, pxMm, 0.15, 0.05, 0.5);
+    for (let y = 0; y < H; y++) p[y] += b;
+    cuts.push(p);
+  }
+  const pieces = [];
+  const min = a => a.reduce((m, v) => v < m ? v : m, Infinity);
+  const max = a => a.reduce((m, v) => v > m ? v : m, -Infinity);
+
+  function keep(a, aw, ah, x0, y0, col, row) {
+    let sum = 0, minX = aw, maxX = -1, minY = ah, maxY = -1;
+    for (let y = 0; y < ah; y++) for (let x = 0; x < aw; x++) {
+      const v = a[y * aw + x];
+      sum += v;
+      if (v > 0.01) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+    }
+    const area = sum / pxMm ** 2;
+    if (area < MIN_PIECE_MM2 || maxX < 0) return;
+    const pw = maxX - minX + 1, ph = maxY - minY + 1, crop = new Float32Array(pw * ph);
+    for (let y = 0; y < ph; y++) crop.set(a.subarray((minY + y) * aw + minX, (minY + y) * aw + minX + pw), y * pw);
+    const canvas = makeCanvas(pw, ph);
+    ctx2d(canvas).putImageData(finishPiece(fed, crop, pw, ph, x0 + minX, y0 + minY, rng), 0, 0);
+    pieces.push({ canvas, x: x0 + minX, y: y0 + minY, col, row, area: Math.round(area * 10) / 10 });
+  }
+
+  for (let ci = 0; ci < cuts.length - 1; ci++) {
+    const L = cuts[ci], R = cuts[ci + 1];
+    const x0 = Math.max(0, Math.floor(min(L))), x1 = Math.min(W, Math.ceil(max(R)) + 1), cw = x1 - x0;
+    if (cw <= 0) continue;
+    // Anti-aliased coverage of each pixel between the two cut lines, times the paper outline.
+    const col = new Float32Array(H * cw);
+    let any = false;
+    for (let y = 0; y < H; y++) {
+      const l = L[y], r = R[y];
+      for (let x = x0; x < x1; x++) {
+        const v = clamp01(x + 1 - l) * clamp01(r - x) * data[(y * W + x) * 4 + 3] / 255;
+        col[y * cw + x - x0] = v;
+        if (v > 0) any = true;
+      }
+    }
+    if (!any) continue;
+    if (lengthMm == null) { keep(col, cw, H, x0, 0, ci, 0); continue; }   // strip-cut: one long strip
+
+    // Cross-cut: torn, slightly slanted cross cuts, staggered between columns.
+    const Lp = lengthMm * pxMm, xc = (x0 + x1) / 2, rows = [];
+    for (let y = rng.uniform(0, Lp) - Lp; y < H + Lp; y += Lp) {
+      const slope = Math.tan(rng.uniform(-CROSS_SLANT_DEG, CROSS_SLANT_DEG) * Math.PI / 180);
+      const p = cutProfile(cw, rng, pxMm, 0, 0.10, 0.25);
+      for (let i = 0; i < cw; i++) p[i] += y + slope * (x0 + i + 0.5 - xc);
+      rows.push(p);
+    }
+    for (let ri = 0; ri < rows.length - 1; ri++) {
+      const T = rows[ri], B = rows[ri + 1];
+      const y0 = Math.max(0, Math.floor(min(T))), y1 = Math.min(H, Math.ceil(max(B)) + 1), rh = y1 - y0;
+      if (rh <= 0) continue;
+      const a = new Float32Array(rh * cw);
+      for (let y = y0; y < y1; y++) for (let i = 0; i < cw; i++)
+        a[(y - y0) * cw + i] = clamp01(y + 1 - T[i]) * clamp01(B[i] - y) * col[y * cw + i];
+      keep(a, cw, rh, x0, y0, ci, ri);
+    }
+  }
+  if (pieces.length) {   // number columns and rows from 0
+    const c0 = Math.min(...pieces.map(p => p.col)), r0 = Math.min(...pieces.map(p => p.row));
+    for (const p of pieces) { p.col -= c0; p.row -= r0; }
+  }
+  return pieces;
+}
+
+// -------------------------------------------------------------- curling --
+//
+// Shredded paper is never flat: the cutter rollers bend every piece along its
+// length, and it twists a little, like a ribbon. Paper bends but doesn't
+// stretch, so each piece is modelled as a ribbon of its true length that is
+// bent and twisted in 3D, then drawn from above under a soft light from the
+// upper left. Where it bends away it looks shorter and darker; where it turns
+// over, its blank back shows, with the print faintly showing through.
+
+const CURL = {   // radius of the bend in mm; twist, in degrees per mm; how much the bend wanders; creases per 100 mm
+  light:   { radius: [110, 260], twist: 0.06, wobble: 0.35, creases: 0.3 },
+  natural: { radius: [38, 95],   twist: 0.22, wobble: 0.5,  creases: 0.7 },
+  strong:  { radius: [13, 32],   twist: 0.5,  wobble: 0.5,  creases: 1.2 },
+};
+const LIGHT = (v => v.map(x => x / Math.hypot(...v)))([-0.35, 0.45, 0.82]);  // towards the lamp: x right, y up, z to you
+const AMBIENT = 0.42;
+const SLICE_MM = 0.35;      // a bent piece is drawn as thin flat slices this long
+const THICKNESS_MM = 0.1;   // office paper; its cut edge shows where a piece is seen edge-on
+const LIFT_MM = 1;          // pieces rest on other pieces, so even flat ones cast a little shadow
+const FIELDS = 15;          // per slice: centre, along, across, normal (3 each), opaque from, to, first row
+
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = a => { const l = Math.hypot(a[0], a[1], a[2]); return l > 1e-12 ? [a[0] / l, a[1] / l, a[2] / l] : a; };
+const turn = (v, k, ang) => {   // rotate v about unit axis k (Rodrigues)
+  const c = Math.cos(ang), s = Math.sin(ang), kv = cross(k, v), d = dot(k, v) * (1 - c);
+  return [v[0] * c + kv[0] * s + k[0] * d, v[1] * c + kv[1] * s + k[1] * d, v[2] * c + kv[2] * s + k[2] * d];
+};
+
+// Light both sides of a piece, row by row (each row of the piece lies in one
+// slice). The back is plain paper with the print showing through a little.
+function litSides(px, rowLight, needBack) {
+  const { width: W, height: H, data: src } = px;
+  const front = new ImageData(W, H), back = needBack ? new ImageData(W, H) : null;
+  const f = front.data, b = back?.data;
+  for (let y = 0; y < H; y++) {
+    const l = rowLight[y];
+    for (let i = y * W * 4, end = i + W * 4; i < end; i += 4) {
+      if (src[i + 3] === 0) continue;
+      for (let c = 0; c < 3; c++) {
+        f[i + c] = src[i + c] * l;
+        if (b) b[i + c] = (BACK[c] * 0.94 + src[i + c] * 0.06) * l;
+      }
+      f[i + 3] = src[i + 3];
+      if (b) b[i + 3] = src[i + 3];
+    }
+  }
+  const toCanvas = d => { const c = makeCanvas(W, H); ctx2d(c).putImageData(d, 0, 0); return c; };
+  return { front: toCanvas(front), back: back && toCanvas(back) };
+}
+
+// Bend and twist a piece. Returns its slices in a resting pose that shows as
+// much of the piece as it can to someone looking down at it, upright, with
+// the end that was at the top of the page still at the top.
+function bend(piece, pxMm, cfg, rng) {
+  const tex = piece.canvas, W = tex.width, H = tex.height;
+  const n = cfg ? Math.max(1, Math.ceil(H / (SLICE_MM * pxMm))) : 1, hs = H / n;
+
+  // Where the paper is, across each slice's middle row.
+  const px = ctx2d(tex).getImageData(0, 0, W, H), alpha = px.data, span = new Float64Array(2 * n);
+  for (let i = 0; i < n; i++) {
+    const y = Math.min(H - 1, Math.floor((i + 0.5) * hs));
+    let a = 0, b = W - 1;
+    while (a < W && alpha[(y * W + a) * 4 + 3] < 128) a++;
+    while (b >= a && alpha[(y * W + b) * 4 + 3] < 128) b--;
+    span[2 * i] = a < W ? a : W / 2;
+    span[2 * i + 1] = a < W ? b + 1 : W / 2;
+  }
+
+  // Curvature (1/px) and twist (rad/px) along the piece.
+  const kappa = new Float64Array(n), tau = new Float64Array(n);
+  if (cfg) {
+    // Cross-cutters crumple short particles more than strips, so they curl tighter.
+    const tight = Math.min(1, Math.max(0.4, (H / pxMm / A4_MM[1]) ** 0.35));
+    const k0 = (rng.random() < 0.8 ? 1 : -1) / (rng.uniform(...cfg.radius) * tight * pxMm);
+    const twist = cfg.twist / tight, t0 = rng.normal(0, twist);
+    const wave = sd => {
+      const f = 2 * Math.PI / (rng.uniform(25, 150) * pxMm), ph = rng.uniform(0, 2 * Math.PI), a = rng.normal(0, sd);
+      return s => a * Math.sin(f * s + ph);
+    };
+    const bw = [wave(cfg.wobble), wave(cfg.wobble)], tw = [wave(twist), wave(twist)];
+    for (let i = 0; i < n; i++) {
+      const s = (i + 0.5) * hs;
+      kappa[i] = k0 * (1 + bw[0](s) + bw[1](s));
+      tau[i] = (t0 + tw[0](s) + tw[1](s)) * Math.PI / 180 / pxMm;
+    }
+    const creases = Math.floor(cfg.creases * H / pxMm / 100 + rng.random());
+    for (let c = 0; c < creases; c++) {      // a sharp fold over about half a millimetre
+      const m = Math.max(1, Math.round(0.5 * pxMm / hs)), i0 = Math.floor(rng.uniform(0, Math.max(1, n - m)));
+      const ang = rng.normal(0, 20) * Math.PI / 180;
+      for (let j = i0; j < Math.min(n, i0 + m); j++) kappa[j] += ang / (m * hs);
+    }
+  }
+
+  // Walk along the ribbon: t runs down the piece, nn is the printed side's normal.
+  let t = [0, -1, 0], nn = [0, 0, 1], p = [0, 0, 0];
+  const P = [p], N = [nn];
+  for (let i = 0; i < n; i++) {
+    const b = cross(t, nn), om = [tau[i] * t[0] + kappa[i] * b[0], tau[i] * t[1] + kappa[i] * b[1], tau[i] * t[2] + kappa[i] * b[2]];
+    const w = Math.hypot(...om);
+    let t2 = t, n2 = nn;
+    if (w > 1e-12) { const k = om.map(x => x / w); t2 = turn(t, k, w * hs); n2 = turn(nn, k, w * hs); }
+    p = [p[0] + (t[0] + t2[0]) / 2 * hs, p[1] + (t[1] + t2[1]) / 2 * hs, p[2] + (t[2] + t2[2]) / 2 * hs];
+    t = unit(t2);
+    nn = unit(n2.map((x, j) => x - t[j] * dot(n2, t)));
+    P.push(p); N.push(nn);
+  }
+  const slices = [];
+  const M = [0, 0, 0, 0, 0, 0, 0, 0, 0], mean = [0, 0, 0], centre = [0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    const c = P[i].map((x, j) => (x + P[i + 1][j]) / 2), tt = unit(P[i + 1].map((x, j) => x - P[i][j]));
+    let nv = unit(N[i].map((x, j) => x + N[i + 1][j]));
+    nv = unit(nv.map((x, j) => x - tt[j] * dot(nv, tt)));
+    const area = (span[2 * i + 1] - span[2 * i]) * hs;
+    for (let a = 0; a < 3; a++) {
+      for (let b = 0; b < 3; b++) M[3 * a + b] += area * nv[a] * nv[b];
+      mean[a] += area * nv[a];
+      centre[a] += c[a] / n;
+    }
+    slices.push({ c, t: tt, r: cross(nv, tt), n: nv });
+  }
+
+  // View it from the side it shows most of ...
+  let z = unit([0.03, 0.05, 1]);
+  for (let it = 0; it < 60; it++) {
+    const m = unit([0, 1, 2].map(a => M[3 * a] * z[0] + M[3 * a + 1] * z[1] + M[3 * a + 2] * z[2]));
+    if (Math.hypot(...m) < 0.5) break;
+    z = m;
+  }
+  if (dot(z, mean) < 0) z = z.map(x => -x);
+  // ... and stand its longest direction upright.
+  const a = unit(cross(z, Math.abs(z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), bb = cross(z, a);
+  let saa = 0, sbb = 0, sab = 0;
+  for (const s of slices) {
+    const d = s.c.map((x, j) => x - centre[j]), u = dot(d, a), v = dot(d, bb);
+    saa += u * u; sbb += v * v; sab += u * v;
+  }
+  let y;
+  if (saa + sbb > n) {
+    const th = 0.5 * Math.atan2(2 * sab, saa - sbb);
+    y = a.map((x, j) => x * Math.cos(th) + bb[j] * Math.sin(th));
+  } else {                                    // flat or nearly: the piece's own direction
+    const tt = slices[0].t.map(x => -x);
+    y = unit(tt.map((x, j) => x - z[j] * dot(tt, z)));
+  }
+  if (dot(slices[0].c, y) < dot(slices[n - 1].c, y) - 1e-9 || (n === 1 && dot([0, 1, 0], y) < 0)) y = y.map(x => -x);
+  const x = cross(y, z), pose = v => [dot(v, x), dot(v, y), dot(v, z)];
+
+  const d = new Float64Array(n * FIELDS);
+  slices.forEach((s, i) => {
+    d.set([...pose(s.c.map((v, j) => v - centre[j])), ...pose(s.t), ...pose(s.r), ...pose(s.n),
+           span[2 * i], span[2 * i + 1], i * hs], i * FIELDS);
+  });
+  return { n, hs, W, H, d, px, tex };
+}
+
+// Draw a bent piece as seen from above: `scale` output px per piece px, turned
+// `angle` radians about the vertical, maybe face down. With `shadow` it also
+// draws the shadow the piece casts on whatever it lies on. Positions returned
+// are of each canvas's top-left corner, relative to the middle of the piece.
+function drawBent(shape, pxMm, { scale = 1, angle = 0, faceDown = false, shadow = false } = {}) {
+  const { n, hs, W, H, d } = shape, f = faceDown ? -1 : 1, ca = Math.cos(angle), sa = Math.sin(angle);
+  const ov = Math.max(0.5, 0.9 / scale);                          // slices overlap a little, so no seams
+  const thick = Math.max(0.7, THICKNESS_MM * pxMm * scale);
+  const sl = new Float64Array(n * 9);                             // x, y, along x, y, across x, y, height, facing, light
+  const get = (o, k) => {                                         // into view: flip over, turn, scale
+    const vx = d[o + k] * f, vy = d[o + k + 1], vz = d[o + k + 2] * f;
+    return [vx * ca - vy * sa, vx * sa + vy * ca, vz];
+  };
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, ground = Infinity;
+  for (let i = 0; i < n; i++) {
+    const o = i * FIELDS, c = get(o, 0), t = get(o, 3), r = get(o, 6), nv = get(o, 9), k = i * 9;
+    const facing = nv[2] >= 0 ? nv : nv.map(v => -v);
+    const light = (AMBIENT + (1 - AMBIENT) * Math.max(0, dot(facing, LIGHT))) / (AMBIENT + (1 - AMBIENT) * LIGHT[2]);
+    sl.set([c[0] * scale, -c[1] * scale, t[0] * scale, -t[1] * scale, r[0] * scale, -r[1] * scale, c[2], nv[2], light], k);
+    const ex = Math.abs(r[0]) * W / 2 * scale + Math.abs(t[0]) * (hs / 2 + ov) * scale;
+    const ey = Math.abs(r[1]) * W / 2 * scale + Math.abs(t[1]) * (hs / 2 + ov) * scale;
+    x0 = Math.min(x0, sl[k] - ex); x1 = Math.max(x1, sl[k] + ex);
+    y0 = Math.min(y0, sl[k + 1] - ey); y1 = Math.max(y1, sl[k + 1] + ey);
+    ground = Math.min(ground, c[2] - Math.abs(r[2]) * W / 2 - Math.abs(t[2]) * hs / 2);
+  }
+  const padPx = 2 + thick;
+  x0 = Math.floor(x0 - padPx); y0 = Math.floor(y0 - padPx);
+  const canvas = makeCanvas(Math.ceil(x1 + padPx) - x0, Math.ceil(y1 + padPx) - y0), ctx = ctx2d(canvas);  // small: CPU is faster
+
+  // Light each row of the piece by the slice it lies in, blending smoothly between slices.
+  let needBack = false, plain = true;
+  for (let i = 0; i < n; i++) {
+    sl[i * 9 + 8] = Math.min(1.12, Math.max(0.3, sl[i * 9 + 8]));
+    if (sl[i * 9 + 7] < 0) needBack = true;
+    if (Math.abs(sl[i * 9 + 8] - 1) > 0.004) plain = false;
+  }
+  let tex = shape.tex, back = null;
+  if (needBack || !plain) {
+    const rowLight = new Float32Array(H);
+    for (let y = 0; y < H; y++) {
+      const g = Math.min(n - 1, Math.max(0, (y + 0.5) / hs - 0.5)), i0 = Math.floor(g), i1 = Math.min(n - 1, i0 + 1);
+      rowLight[y] = sl[i0 * 9 + 8] * (1 - (g - i0)) + sl[i1 * 9 + 8] * (g - i0);
+    }
+    ({ front: tex, back } = litSides(shape.px, rowLight, needBack));
+  }
+
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => sl[a * 9 + 6] - sl[b * 9 + 6]);  // lowest first
+  for (const i of order) {
+    const k = i * 9, o = i * FIELDS, uL = d[o + 12], uR = d[o + 13], v0 = d[o + 14];
+    const cx = sl[k] - x0, cy = sl[k + 1] - y0, tx = sl[k + 2], ty = sl[k + 3], rx = sl[k + 4], ry = sl[k + 5];
+    const facing = sl[k + 7], light = sl[k + 8];
+    if (Math.abs(facing) < 0.4 && uR > uL) {   // nearly edge-on: the cut edges of the paper show
+      const g = PAPER.map(v => Math.round(Math.min(255, v * 0.8 * light)));
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.lineWidth = thick;
+      ctx.strokeStyle = `rgb(${g})`;
+      ctx.beginPath();
+      for (const u of [uL, uR]) {
+        const ax = cx + (u - W / 2) * rx, ay = cy + (u - W / 2) * ry;
+        ctx.moveTo(ax - tx * hs / 2, ay - ty * hs / 2);
+        ctx.lineTo(ax + tx * hs / 2, ay + ty * hs / 2);
+      }
+      ctx.stroke();
+    }
+    // Map the piece's own pixels (u across, v down) straight onto this slice,
+    // reaching about a screen pixel into its neighbours so no gaps show between them.
+    const reach = Math.min(3 * hs, Math.max(ov, 0.9 / Math.max(1e-6, Math.hypot(tx, ty))));
+    const a = Math.max(0, v0 - reach), b = Math.min(H, v0 + hs + reach);
+    ctx.setTransform(rx, ry, tx, ty, cx - W / 2 * rx - (v0 + hs / 2) * tx, cy - W / 2 * ry - (v0 + hs / 2) * ty);
+    ctx.drawImage(facing >= 0 ? tex : back, 0, a, W, b - a, 0, a, W, b - a);
+  }
+  const out = { canvas, x: x0, y: y0 };
+  if (!shadow) return out;
+
+  // The shadow falls away from the lamp, further for the parts held up higher.
+  ground -= LIFT_MM * pxMm;
+  const kx = -LIGHT[0] / LIGHT[2] * scale, ky = LIGHT[1] / LIGHT[2] * scale;
+  let s0 = Infinity, s1 = Infinity, s2 = -Infinity, s3 = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const k = i * 9, h = sl[k + 6] - ground;
+    s0 = Math.min(s0, sl[k] + kx * h); s2 = Math.max(s2, sl[k] + kx * h);
+    s1 = Math.min(s1, sl[k + 1] + ky * h); s3 = Math.max(s3, sl[k + 1] + ky * h);
+  }
+  const ext = (W / 2 + hs) * scale + 2;
+  s0 = Math.floor(s0 - ext); s1 = Math.floor(s1 - ext);
+  const sc = makeCanvas(Math.ceil(s2 + ext) - s0, Math.ceil(s3 + ext) - s1), sctx = ctx2d(sc);
+  sctx.fillStyle = '#000';
+  for (let i = 0; i < n; i++) {
+    const k = i * 9, o = i * FIELDS, h = sl[k + 6] - ground, v0 = d[o + 14];
+    const cx = sl[k] + kx * h - s0, cy = sl[k + 1] + ky * h - s1, tx = sl[k + 2], ty = sl[k + 3], rx = sl[k + 4], ry = sl[k + 5];
+    sctx.setTransform(rx, ry, tx, ty, cx - W / 2 * rx - (v0 + hs / 2) * tx, cy - W / 2 * ry - (v0 + hs / 2) * ty);
+    sctx.fillRect(d[o + 12], v0 - ov, d[o + 13] - d[o + 12], hs + 2 * ov);
+  }
+  out.shadow = { canvas: sc, x: s0, y: s1 };
+  return out;
+}
+
+// ------------------------------------------------------------- previews --
+
+function pileView(pieces, W, H, rng, pxMm) {
+  const s = Math.min(1, PREVIEW_MAX / Math.max(W * 1.9, H * 1.4));
+  const PW = Math.round(W * 1.9 * s), PH = Math.round(H * 1.4 * s);
+  const c = makeCanvas(PW, PH), ctx = c.getContext('2d');
+  ctx.fillStyle = PREVIEW_BG;
+  ctx.fillRect(0, 0, PW, PH);
+  const away = PW + PH + 1000;   // draw each shadow off to the side so only its blurred copy lands here
+  for (const i of rng.permutation(pieces.length)) {
+    const p = pieces[i];
+    let x = rng.normal(PW / 2, PW * 0.17), y = rng.normal(PH / 2, PH * 0.17);
+    const r = drawBent(p.shape, pxMm,
+                       { scale: s, angle: rng.uniform(0, 2 * Math.PI), faceDown: rng.random() < 0.4, shadow: true });
+    const inside = (v, at, size, room) => size >= room ? v : Math.min(Math.max(v, -at), room - at - size);
+    x = inside(x, r.x, r.canvas.width, PW);    // keep every piece in the picture
+    y = inside(y, r.y, r.canvas.height, PH);
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+    ctx.shadowBlur = Math.max(2, 0.8 * pxMm * s);
+    ctx.shadowOffsetX = away;
+    ctx.drawImage(r.shadow.canvas, Math.round(x + r.shadow.x) - away, Math.round(y + r.shadow.y));
+    ctx.shadowColor = 'transparent';
+    ctx.drawImage(r.canvas, Math.round(x + r.x), Math.round(y + r.y));
+  }
+  return c;
+}
+
+function explodedView(pieces, W, H, pxMm) {   // pieces back in place, pulled slightly apart
+  const gap = 1.2 * pxMm;
+  const ncols = Math.max(...pieces.map(p => p.col)) + 1, nrows = Math.max(...pieces.map(p => p.row)) + 1;
+  const EW = W + gap * (ncols + 1), EH = H + gap * (nrows + 1);
+  const s = Math.min(1, PREVIEW_MAX / Math.max(EW, EH));
+  const c = makeCanvas(EW * s, EH * s), ctx = c.getContext('2d');
+  ctx.fillStyle = PREVIEW_BG;
+  ctx.fillRect(0, 0, c.width, c.height);
+  for (const p of pieces)
+    ctx.drawImage(p.canvas, (p.x + gap * (p.col + 1)) * s, (p.y + gap * (p.row + 1)) * s,
+                  p.canvas.width * s, p.canvas.height * s);
+  return c;
+}
+
+// ------------------------------------------------------------------ zip --
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+// A stored (uncompressed) ZIP; PNGs are already compressed.
+function makeZip(files) {
+  if (files.length > 65535) throw new Error('Too many pieces for one ZIP; shred fewer pages at a time');
+  const enc = new TextEncoder(), now = new Date(), parts = [], central = [];
+  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  let offset = 0, cdSize = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name), crc = crc32(f.data), size = f.data.length;
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true);
+    lh.setUint16(10, time, true); lh.setUint16(12, date, true); lh.setUint32(14, crc, true);
+    lh.setUint32(18, size, true); lh.setUint32(22, size, true); lh.setUint16(26, name.length, true);
+    parts.push(lh, name, f.data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true);
+    ch.setUint16(8, 0x0800, true); ch.setUint16(12, time, true); ch.setUint16(14, date, true);
+    ch.setUint32(16, crc, true); ch.setUint32(20, size, true); ch.setUint32(24, size, true);
+    ch.setUint16(28, name.length, true); ch.setUint32(42, offset, true);
+    central.push(ch, name);
+    offset += 30 + name.length + size;
+    cdSize += 46 + name.length;
+  }
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end], { type: 'application/zip' });
+}
+
+// ------------------------------------------------------------------- app --
+
+let source = 'pdf', file = null, result = null, view = 'pile', urls = [];
+
+function setStatus(msg, isError = false) {
+  $('status').textContent = msg;
+  $('status').classList.toggle('error', isError);
+}
+
+function readSettings() {
+  const mode = $('mode').value, num = id => parseFloat($(id).value);
+  const [width, length] = mode === 'custom'
+    ? [num('cutW'), $('cutL').value.trim() ? num('cutL') : null]
+    : MODES[mode];
+  if (!(width >= 0.5)) throw new Error('Cut width must be at least 0.5 mm');
+  if (length !== null && !(length >= 1)) throw new Error('Cut length must be at least 1 mm (or blank for strips)');
+  const seedText = $('seed').value.trim();
+  const fontSize = num('fontSize');
+  if (source === 'text' && !(fontSize >= 4 && fontSize <= 200)) throw new Error('Font size must be between 4 and 200 pt');
+  return {
+    width, length, dpi: +$('dpi').value, skew: Math.min(15, Math.max(0, num('skew') || 0)),
+    seed: seedText ? Number(seedText) >>> 0 : null, shuffle: $('shuffle').checked,
+    background: $('bg').value, pages: $('pages').value, font: $('font').value, fontSize,
+    curl: CURL[$('curl').value] ? $('curl').value : 'off',
+  };
+}
+
+async function run() {
+  const s = readSettings();
+  const seed = s.seed ?? crypto.getRandomValues(new Uint32Array(1))[0];
+  const rng = makeRng(seed), pxMm = s.dpi / 25.4;
+  let count, stem, getSheet, madePdf = null;
+
+  if (source === 'text') {
+    const text = $('text').value;
+    if (!text.trim()) throw new Error('Type some text to shred first');
+    setStatus('Laying the text out on A4 pages…');
+    await tick();
+    const doc = layoutText(text, s.dpi, s.font, s.fontSize);
+    madePdf = await pagesToPdf(doc.count, doc.render, i => setStatus(`Making the PDF: page ${i + 1} of ${doc.count}…`));
+    count = doc.count; stem = 'text'; getSheet = async i => doc.render(i);
+  } else {
+    if (!file) throw new Error('Choose a PDF first, or switch to Text');
+    setStatus('Opening the PDF…');
+    const lib = await loadPdfJs();
+    let doc;
+    try {
+      doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    } catch (err) {
+      throw new Error(err?.name === 'PasswordException' ? 'This PDF is password protected'
+                                                       : `Could not open ${file.name}: ${err.message}`);
+    }
+    count = doc.numPages; stem = file.name.replace(/\.[^.]+$/, '') || 'document';
+    getSheet = async i => renderPdfPage(await doc.getPage(i + 1), s.dpi);
+  }
+
+  const pageList = parsePages(s.pages, count), pages = [];
+  for (const [k, pno] of pageList.entries()) {
+    const label = `page ${pno + 1} (${k + 1} of ${pageList.length})`;
+    setStatus(`Shredding ${label}…`);
+    await tick();
+    const sheet = printOnPaper(await getSheet(pno), rng);
+    const angle = s.skew > 0 ? rng.uniform(-s.skew, s.skew) : 0;
+    const fed = feed(sheet, angle);
+    const pieces = shred(fed, rng, pxMm, s.width, s.length);
+    const numbers = s.shuffle ? rng.permutation(pieces.length) : pieces.map((_, i) => i);
+    const folder = `page_${pad(pno + 1, 3)}`;
+
+    const curlCfg = CURL[s.curl] || null;
+    const curlRng = makeRng((seed ^ Math.imul(pno + 1, 0x85EBCA6B)) >>> 0);
+    for (const [i, p] of pieces.entries()) {
+      p.shape = bend(p, pxMm, curlCfg, curlRng);
+      if (curlCfg && i % 100 === 99) { setStatus(`Curling the pieces of ${label}: ${i + 1} of ${pieces.length}…`); await tick(); }
+    }
+    setStatus(`Saving the pieces of ${label}…`);
+    await tick();
+    const previewRng = makeRng((seed ^ Math.imul(pno + 1, 0x9E3779B1)) >>> 0);
+    const page = {
+      pno, angle, W: fed.width, H: fed.height, pieces: [],
+      pile: await toBlob(pileView(pieces, fed.width, fed.height, previewRng, pxMm), 'image/jpeg', 0.9),
+      exploded: pieces.length ? await toBlob(explodedView(pieces, fed.width, fed.height, pxMm), 'image/jpeg', 0.9) : null,
+    };
+    for (const [i, p] of pieces.entries()) {
+      const img = curlCfg ? drawBent(p.shape, pxMm).canvas : p.canvas;
+      let c = img;
+      if (s.background !== 'transparent') {
+        c = makeCanvas(img.width, img.height);
+        const ctx = ctx2d(c);
+        ctx.fillStyle = s.background;
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(img, 0, 0);
+      }
+      page.pieces.push({
+        file: `${folder}/piece_${pad(numbers[i] + 1, 4)}.png`, column: p.col, row: p.row,
+        x: p.x, y: p.y, width: p.canvas.width, height: p.canvas.height, area_mm2: p.area,
+        ...(curlCfg ? { image_size: [c.width, c.height] } : {}),
+        blob: await toBlob(c, 'image/png'),
+      });
+      if (i % 200 === 199) { setStatus(`Saving the pieces of ${label}: ${i + 1} of ${pieces.length}…`); await tick(); }
+    }
+    page.pieces.sort((a, b) => a.file < b.file ? -1 : 1);
+    pages.push(page);
+  }
+
+  const total = pages.reduce((n, p) => n + p.pieces.length, 0);
+  result = { pages, stem, madePdf, seed, settings: s, total };
+  showResult();
+  const cut = s.length == null ? `${s.width} mm strips` : `${s.width} × ${s.length} mm pieces`;
+  setStatus(`Done: ${total} pieces (${cut}) from ${pages.length} page(s). Seed ${seed}.`);
+}
+
+function manifest() {
+  const { settings: s } = result;
+  return {
+    source: `${result.stem}.pdf`, made_from_text: !!result.madePdf, dpi: s.dpi, paper: 'A4 210x297 mm',
+    cut_width_mm: s.width, cut_length_mm: s.length, curl: s.curl, seed: result.seed,
+    coordinates: 'x, y, width, height: where each piece lay, flat, on the fed (rotated) sheet, in pixels' +
+                 (s.curl !== 'off' ? '; image_size: the curled piece as saved' : ''),
+    pages: result.pages.map(p => ({
+      page: p.pno + 1, feed_angle_deg: Math.round(p.angle * 1000) / 1000, sheet_px: [p.W, p.H],
+      pieces: p.pieces.map(({ blob, ...rest }) => rest),
+    })),
+  };
+}
+
+async function buildZip() {
+  const files = [];
+  let done = 0;
+  for (const page of result.pages) for (const p of page.pieces) {
+    files.push({ name: p.file, data: new Uint8Array(await p.blob.arrayBuffer()) });
+    if (++done % 200 === 0) { setStatus(`Packing ${done} of ${result.total} pieces…`); await tick(); }
+  }
+  if (result.madePdf) files.push({ name: `${result.stem}.pdf`, data: new Uint8Array(await result.madePdf.arrayBuffer()) });
+  files.push({ name: 'manifest.json', data: new TextEncoder().encode(JSON.stringify(manifest(), null, 2)) });
+  return makeZip(files);
+}
+
+function save(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+
+function showResult() {
+  urls.forEach(URL.revokeObjectURL);
+  urls = [];
+  for (const p of result.pages) {
+    p.pileUrl = URL.createObjectURL(p.pile);
+    p.explodedUrl = p.exploded && URL.createObjectURL(p.exploded);
+    urls.push(p.pileUrl, p.explodedUrl);
+  }
+  const sel = $('pageSel');
+  sel.replaceChildren(...result.pages.map((p, i) => new Option(`${p.pno + 1}`, i)));
+  sel.disabled = result.pages.length < 2;
+  $('download').disabled = false;
+  $('downloadPdf').hidden = !result.madePdf;
+  showPreview();
+}
+
+function showPreview() {
+  if (!result) return;
+  const p = result.pages[+$('pageSel').value || 0];
+  const url = view === 'pile' || !p.explodedUrl ? p.pileUrl : p.explodedUrl;
+  $('view').src = url;
+  $('view').alt = `Page ${p.pno + 1} after shredding: ${view === 'pile' ? 'pieces in a pile' : 'pieces in their original places'}`;
+  $('view').hidden = false;
+  $('empty').hidden = true;
+  $('summary').textContent = `${p.pieces.length} pieces on this page · ${result.total} in all`;
+}
+
+// ---------------------------------------------------------------- wiring --
+
+function selectTab(name) {
+  source = name;
+  for (const t of ['pdf', 'text']) {
+    $('tab-' + t).setAttribute('aria-selected', String(t === name));
+    $('src-' + t).hidden = t !== name;
+  }
+}
+$('tab-pdf').onclick = () => selectTab('pdf');
+$('tab-text').onclick = () => selectTab('text');
+$('mode').onchange = () => { $('customRow').hidden = $('mode').value !== 'custom'; };
+
+async function pickFile(f) {
+  if (!f) return;
+  if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) {
+    file = f;
+    $('fileName').textContent = `${f.name} · ${(f.size / 1024 / 1024).toFixed(1)} MB`;
+    setStatus('');
+  } else {   // anything else is read as text
+    $('text').value = await f.text();
+    selectTab('text');
+    setStatus(`Loaded ${f.name} as text`);
+  }
+}
+$('file').onchange = e => pickFile(e.target.files[0]);
+const drop = $('drop');
+for (const t of ['dragenter', 'dragover']) drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); });
+for (const t of ['dragleave', 'drop']) drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); });
+drop.addEventListener('drop', e => pickFile(e.dataTransfer.files[0]));
+for (const t of ['dragover', 'drop']) window.addEventListener(t, e => e.preventDefault());  // don't open stray drops
+
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  $('go').disabled = true;
+  try { await run(); } catch (err) { console.error(err); setStatus(err.message || String(err), true); }
+  finally { $('go').disabled = false; }
+};
+$('pageSel').onchange = showPreview;
+for (const b of document.querySelectorAll('.seg button')) b.onclick = () => {
+  view = b.dataset.view;
+  document.querySelectorAll('.seg button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  showPreview();
+};
+$('download').onclick = async () => {
+  $('download').disabled = true;
+  try {
+    save(await buildZip(), `${result.stem}_shredded.zip`);
+    setStatus(`Saved ${result.stem}_shredded.zip with ${result.total} pieces.`);
+  } catch (err) { setStatus(err.message || String(err), true); }
+  finally { $('download').disabled = false; }
+};
+$('downloadPdf').onclick = () => result?.madePdf && save(result.madePdf, `${result.stem}.pdf`);
+
+// For use from the console or other scripts.
+window.shredder = { makeRng, layoutText, pagesToPdf, printOnPaper, feed, shred, bend, drawBent, CURL,
+                    makeZip, parsePages, buildZip, get result() { return result; } };
+</script>
+</body>
+</html>

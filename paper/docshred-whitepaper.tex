@@ -1,0 +1,375 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage[numbers,sort]{natbib}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={Shred-JEPA against a Vision-Language Model for Reassembling Shredded Documents},
+  pdfauthor={Kishor Datta Gupta}, pdfsubject={DocShred white paper}}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{0.35em}
+
+\title{\textbf{Shred-JEPA against a Vision-Language Model\\for Reassembling Shredded Documents}\\[0.4em]
+\large A 23-million-parameter self-supervised model, a 2.26-billion-parameter VLM,\\and DocShred, a 1.46\,TB benchmark of simulated shredded pages}
+\author{Kishor Datta Gupta}
+\date{White paper, version 1.0 \quad December 2026\\[0.3em]
+\small Code: \url{https://github.com/kishordgupta/docshred} \quad Data and models: \url{https://huggingface.co/kishor1123}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Putting a shredded page back together comes down to one question asked many times: which piece belongs next to
+which? We release \textbf{DocShred}, 80,863 real document pages from DocLayNet printed on virtual A4 sheets and cut by
+three simulated shredders (6\,mm strips, 4\,$\times$\,40\,mm cross-cut and 2\,$\times$\,15\,mm micro-cut), each also
+with every piece curled the way paper leaves a shredder: 434 million images, 1.46\,TB, with the whole sheet and every
+piece's position as targets. On it we train convolutional networks, DINOv3 vision transformers, \textbf{Shred-JEPA}, a
+joint-embedding predictive architecture that predicts the flat edge latents of a piece and of its neighbours, and a
+vision-language model (Qwen3.5-2B with LoRA) fine-tuned to judge whether the print continues across the cut between
+two pieces. With the same wall-clock training time (4.4 to 6.2 hours) and the same five candidate neighbours per
+piece, Shred-JEPA (23.2\,M parameters) picks the true neighbour more often than the VLM (2.26\,B parameters) in 8 of 10
+settings, by up to 52 points; it ties on flat strips and trails by 0.9 points in one setting. The VLM cannot search a
+page on its own. Paired with a vision model that proposes its candidates, it beats the standard Shred-JEPA over whole
+pages, while a longer-trained Shred-JEPA with similar total training time wins 5 settings and loses 4. Ordinary vision
+models trained the same way also match or beat the VLM alone in 9 of 10 settings, so the advantage belongs to compact,
+task-trained vision models in general, not to the JEPA objective alone. Data, code and all trained models are public.
+\end{abstract}
+
+\section{Introduction}
+
+Shredded paper is a puzzle with thousands of nearly identical pieces. Strips from one page share a font, a layout and
+a paper colour, and the evidence that two pieces belong together sits in a band a few pixels wide along the cut: torn
+fibres that interlock and strokes of letters that carry on across it. Real shreds are also curled, twisted and lit
+unevenly, so even that band is distorted. Learned methods have made strip-shredded documents tractable
+\citep{paixao2020faster}, but cross-cut and micro-cut shredders, which cut pages into hundreds or thousands of small
+particles, and curled pieces remain hard, and there has been no large public benchmark for them.
+
+Vision-language models (VLMs) read text, and a natural hypothesis is that reading should help: a VLM could notice that
+``ing'' on one piece completes ``rout'' on another. Against this stands cost. A VLM has billions of parameters, must
+look at every candidate pair separately, and was not trained on the task. A compact vision model embeds each piece
+once and scores every pair of a page with one matrix product. This white paper asks which approach does better for the
+same training budget, and reports what we found.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+\item \textbf{DocShred} (Section~\ref{sec:data}): a 1.46\,TB public dataset of 80,863 DocLayNet pages, each shredded
+  three ways with the same simulated sheet, in flat and curled versions, with exact ground truth.
+\item \textbf{DocShred-Bench} (Section~\ref{sec:task}): a neighbour-finding task with fixed splits and metrics, and
+  results for 12 models and baselines on all 4,999 test pages (Section~\ref{sec:bench}).
+\item \textbf{Shred-JEPA} (Section~\ref{sec:jepa}): a joint-embedding predictive model whose targets are always flat
+  pieces, so it learns to see through curl in latent space.
+\item \textbf{An equal-time comparison} of Shred-JEPA and a fine-tuned VLM judge (Section~\ref{sec:equal}), with
+  bootstrap intervals, the same candidates and the same test pieces, and an honest list of its limits.
+\end{enumerate}
+
+\section{Related work}
+
+\textbf{Shredded-document reconstruction.} Paix\~ao et al.\ learn an asymmetric metric between strip edges with
+self-supervision from intact documents and solve the strip order as a travelling-salesman path
+\citep{paixao2020faster}. We follow the same two-step pattern (pairwise compatibility, then a global solver) for strips,
+extend it to cross-cut and micro-cut particles and to curled pieces, and solve strip order with LKH
+\citep{helsgaun2000lkh}.
+
+\textbf{Self-supervised vision.} I-JEPA predicts the representations of masked image regions from visible ones instead
+of their pixels \citep{assran2023ijepa}; C-JEPA adds VICReg-style variance and covariance terms against collapse
+\citep{mo2024cjepa,bardes2022vicreg}. DINOv3 provides strong self-supervised ViT features \citep{simeoni2025dinov3}, and
+ConvNeXt V2 is a convolutional network pre-trained with masked autoencoding \citep{woo2023convnextv2}. Our contrastive
+models use multi-positive InfoNCE \citep{oord2018cpc}.
+
+\textbf{Vision-language models.} We fine-tune Qwen3.5-2B \citep{qwen35} with LoRA \citep{hu2022lora} as a binary
+judge, a common way to adapt a VLM to a narrow visual decision.
+
+\section{The DocShred dataset}\label{sec:data}
+
+\textbf{Source pages.} DocShred uses all 80,863 pages of DocLayNet \citep{doclaynet2022}: financial reports, scientific
+articles, laws and regulations, government tenders, manuals and patents. DocLayNet's own train / validation / test split
+is kept (69,375 / 6,489 / 4,999 pages), so no document appears in two splits.
+
+\textbf{Printing and cutting.} Each page is rendered with PyMuPDF at 150\,dpi onto an A4 sheet on off-white paper with
+a faint tone variation, then turned by a random feed angle within $\pm1.5^\circ$. The blades sit at a random offset.
+Each cut line wanders slowly (blade wobble, about 0.15\,mm) and is rough at fibre scale (about 0.05\,mm); cross cuts
+are torn, slanted up to $\pm8^\circ$ and staggered between columns. Cut edges are lightened and lose a few fibres,
+and pieces under 1\,mm$^2$ are dropped as dust. The same sheet is cut by all three shredders
+(Table~\ref{tab:data}), so configurations can be compared page by page. Every page's randomness comes from its id, so
+any row can be regenerated exactly.
+
+\textbf{Curl.} In the curled configurations every piece is modelled as a ribbon of paper that keeps its length and
+width but is bent along its length (with a wandering bend and an occasional crease) and twisted, then drawn from above
+under a soft light. Each page gets one of three curl levels (bend radius 110--260\,mm, 38--95\,mm or 13--32\,mm). A
+curled row is its flat row with only the piece images replaced, so every piece exists both flat and curled.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lllrrrr}
+\toprule
+Shredder & Cut & DIN 66399 & Pieces per page & Pieces, all splits & Flat & Curled \\
+\midrule
+strip & 6\,mm strips & P-2 & 37 & 2,959,428 & 177.7\,GB & 172.4\,GB \\
+cross & 4\,$\times$\,40\,mm & P-4 & 450 & 36,421,070 & 211.7\,GB & 238.8\,GB \\
+micro & 2\,$\times$\,15\,mm & P-5 & 2,196 & 177,588,521 & 295.8\,GB & 361.6\,GB \\
+\bottomrule
+\end{tabular}
+\caption{DocShred configurations. Pieces are counted once; each also exists curled. Total 1,458\,GB and 434 million
+images (pieces and target sheets). Pieces per page are averages.}
+\label{tab:data}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig1_samples.png}
+\caption{One DocShred test page (a manual). Left: the whole sheet, the target. Top: ten neighbouring strips, flat and
+curled. Bottom: twelve neighbouring cross-cut and micro-cut particles in their two rows, flat and curled. The pieces
+are the same in the flat and curled views.}
+\label{fig:samples}
+\end{figure}
+
+\textbf{Checks.} Pasting every flat piece of sampled pages back at its recorded position reproduces the target exactly
+away from the cut edges (largest pixel difference 0), with 96.7--99.0\% of the paper covered; the rest is dust and cut
+width. Every curled file holds the same rows in the same order as its flat file.
+
+\section{Task and metrics}\label{sec:task}
+
+For every piece $i$ of a page, a model scores every other piece $j$ of that page as its right neighbour (all
+shredders) and as the piece below it (cross-cut and micro-cut). Neighbours come from the dataset's labels. Because cross
+cuts are staggered, a piece usually has two right neighbours, and either counts. \textbf{Top-1} is the share of pieces
+whose true neighbour scores highest among all other pieces of the page. For strips we also solve the strip order that
+maximises the summed scores (an asymmetric travelling-salesman path, LKH) and report the share of perfectly
+reassembled pages. Flat and curled pages are scored separately. Whole-page scoring is the real task; in
+Section~\ref{sec:equal} we also use a narrower form, choosing among five given candidates, because a VLM judge cannot
+search a whole page.
+
+\section{Models}
+
+\subsection{Vision rankers}
+Each piece is placed in the middle of a fixed canvas (for example 256\,$\times$\,32 pixels for flat cross-cut pieces)
+and encoded by a backbone: ResNet-50 \citep{he2016resnet}, EfficientNetV2-S \citep{tan2021efficientnetv2}, ConvNeXt V2-T
+\citep{woo2023convnextv2}, or DINOv3 ViT-S/16 or ViT-B/16 \citep{simeoni2025dinov3}. Four learned queries (left, right,
+top, bottom) attend over the feature map with 2D positions and give four 256-dimensional unit vectors. The right score
+of a pair is $R_i \cdot L_j$, the below score $B_i \cdot T_j$, so a page of 2,200 micro-cut pieces is scored with one
+matrix product. Training uses multi-positive InfoNCE in both directions against every other piece in the batch. A batch
+is whole pages, so most negatives come from the same page, the hard case.
+
+\subsection{Shred-JEPA}\label{sec:jepa}
+Reassembly asks ``what should be next to me?''. A joint-embedding predictive architecture answers in latent space,
+which suits shreds: the pixels of a neighbour are mostly unpredictable (only its edge relates to mine) and full of
+nuisance (lighting on curled paper, fibres at the cut), while a latent summary of its edge is predictable.
+
+\begin{itemize}
+\item A \textbf{context encoder} (DINOv3 ViT-S/16) sees a piece as it is, flat or curled.
+\item A \textbf{target encoder}, an exponential moving average of the context encoder (momentum 0.996 rising to 1),
+  sees only \textbf{flat} pieces. The target for a side is the mean of its layer-normalised patch tokens in a band along
+  that side.
+\item A \textbf{predictor} (a 6-layer transformer over the context tokens and 8 query tokens) predicts the flat side
+  latents of the piece itself and of its neighbours (for example, the left band of the piece to its right). The loss is
+  smooth-L1 plus a small variance and covariance term on the predictions against collapse, as in C-JEPA
+  \citep{mo2024cjepa}. There are no negatives and no pixel reconstruction.
+\item Because targets are always flat while inputs may be curled, the predictor learns to flatten a piece in latent
+  space. The score of a pair is the agreement between one piece's predicted neighbour latent and the other's predicted
+  own latent, averaged over both directions.
+\end{itemize}
+
+Shred-JEPA is trained for 20,000 steps on its own objective and then fine-tuned contrastively, like the rankers above,
+for 20,000 more. The fine-tuned model, called Shred-JEPA below, has the ViT-S architecture: \textbf{23.2\,M parameters}.
+``Shred-JEPA long'' continues that model for another 40,000 steps.
+
+\subsection{VLM judge}
+The judge is Qwen3.5-2B \citep{qwen35} with LoRA adapters (rank 16) on every linear layer of the language model and
+the vision encoder: 2,237\,M frozen and 23.3\,M trained parameters. It is asked whether two edges were cut from each
+other and answers yes or no; its score is $\log P(\text{yes}) - \log P(\text{no})$ for the first answer token,
+computed in float32.
+
+How the pair is shown matters. A first version showed both whole pieces side by side. At the VLM's 32-pixel tokens a
+strip pair was only two tokens wide, while the evidence is one to three pixels wide, and those judges learned little.
+The final \textbf{seam} layout crops a band on either side of the cut at full resolution, folds a long seam into
+side-by-side segments and enlarges it, so 66 to 400 tokens are all spent near the cut (Figure~\ref{fig:seam}).
+
+Training pairs are half true neighbours and half wrong ones; half of the wrong ones are the vision ranker's top wrong
+candidates (near-misses) and half random pieces of the same page. Each judge trained for 4,000 steps, and then (for
+Section~\ref{sec:equal}) continued on near-misses until its total time matched Shred-JEPA's. The judge re-ranks the
+top five candidates of a vision ranker (DINOv3 ViT-B for strip-cut and cross-cut, ConvNeXt V2-T for micro-cut, chosen
+on validation pages).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.72\linewidth]{figures/fig2_seam.png}
+\caption{What the VLM judge sees for a cross-cut piece and two candidates for its right-hand neighbour: the true one
+and the ranker's best wrong guess. The small images show the top of the two pieces side by side; the large ones are
+the seam images given to the VLM (a band either side of the cut, enlarged four times).}
+\label{fig:seam}
+\end{figure}
+
+\section{Benchmark results}\label{sec:bench}
+
+Table~\ref{tab:bench} gives top-1 for the right-hand neighbour on all 4,999 test pages; results for the piece below,
+for inked pieces only and for strip reassembly are in the repository. Each model trained for 20,000 steps or 6 hours
+(``long'': 40,000 more steps).
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrrrrrrr}
+\toprule
+& & \multicolumn{2}{c}{Strip-cut} & \multicolumn{2}{c}{Cross-cut} & \multicolumn{2}{c}{Micro-cut} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8}
+Model & Params & flat & curled & flat & curled & flat & curled \\
+\midrule
+Pixel baseline (no learning) & -- & 38.0 & -- & -- & -- & -- & -- \\
+ResNet-50 & 26.1\,M & 35.3 & 25.2 & 8.3 & 12.3 & 7.5 & 1.0 \\
+EfficientNetV2-S & 22.4\,M & 47.7 & 31.7 & 13.1 & 40.9 & 46.4 & 7.4 \\
+ConvNeXt V2-T & 29.7\,M & 94.8 & 36.8 & 75.0 & 50.1 & 92.1 & 76.8 \\
+DINOv3 ViT-S/16 & 23.2\,M & 99.6 & 31.3 & 74.3 & 38.3 & 78.8 & 53.1 \\
+DINOv3 ViT-B/16 & 87.5\,M & 99.9 & 34.9 & 87.0 & 53.4 & 90.8 & 70.8 \\
+Shred-JEPA, self-supervised only & 32.5\,M & 31.7 & 18.7 & 6.2 & 4.9 & 2.4 & 1.8 \\
+\textbf{Shred-JEPA} (fine-tuned) & 23.2\,M & 99.7 & 31.1 & 81.7 & 46.5 & 83.5 & 60.4 \\
+\midrule
+ConvNeXt V2-T, long & 29.7\,M & 99.6 & \textbf{49.3} & 91.5 & 68.6 & \textbf{97.0} & \textbf{87.4} \\
+DINOv3 ViT-B/16, long & 87.5\,M & \textbf{99.9} & 44.2 & \textbf{95.8} & \textbf{69.8} & 96.6 & 84.9 \\
+\textbf{Shred-JEPA, long} & 23.2\,M & 99.7 & 36.5 & 93.8 & 63.7 & 94.7 & 78.9 \\
+\midrule
+DINOv3 ViT-S/16, flat pieces only & 23.2\,M & 100.0 & 4.1 & 97.1 & 5.6 & 92.3 & 6.8 \\
+\bottomrule
+\end{tabular}
+\caption{Top-1 (\%) for the right-hand neighbour among all pieces of the page, full test split (4,999 pages). The
+self-supervised Shred-JEPA scores with its own predictor (32.5\,M parameters in use). Bold: best of each column,
+excluding the flat-only model, which is not trained on curled pieces.}
+\label{tab:bench}
+\end{table}
+
+Three things stand out. First, \textbf{curl is the hard part}. Flat strips are nearly solved (99.9\%), but the same
+strips curled reach at most 49\%, and a model trained only on flat pieces collapses on curled ones (4--7\%).
+Second, \textbf{JEPA pre-training helps as an initialisation}. Shred-JEPA and DINOv3 ViT-S have the same
+architecture, but Shred-JEPA starts from the JEPA-trained encoder and gains 5 to 8 points on cross-cut and micro-cut
+(cross-cut curled: 46.5 against 38.3). Its flat strips are also the most often perfectly reassembled of the
+20,000-step models trained on both shapes: 96.1\% of pages against 88.4\% for DINOv3 ViT-B. Part of this gain may be
+the extra 20,000 pre-training steps rather than the objective itself. On its own, without fine-tuning, the JEPA scorer
+is weak. Third, \textbf{Shred-JEPA is not the strongest vision model}: trained longer, ConvNeXt V2-T and DINOv3 ViT-B
+(3.8 times its size) beat it on every curled setting. Its case is size: on flat pieces it stays within 2.3 points of models up to
+four times larger, though on curled pieces it trails them by 6 to 13 points.
+
+\section{Shred-JEPA against the VLM at equal training time}\label{sec:equal}
+
+\subsection{Protocol}
+\textbf{Equal time.} Shred-JEPA's wall-clock training time (JEPA pre-training plus fine-tuning) was 4.42\,h for
+strip-cut, 6.02\,h for cross-cut and 6.16\,h for micro-cut. Each VLM judge was continued from its 4,000-step version
+(1.42, 1.17 and 1.08\,h) on near-misses mined from 20,000, 16,000 and 10,000 training pages until its total time,
+validation included, equalled Shred-JEPA's. The best checkpoint was the one that most often picked the true neighbour
+out of five candidates on validation pages.
+
+\textbf{Same candidates.} On 200 test pages per configuration, the vision ranker proposes five candidates for each
+piece and side; Shred-JEPA and both judges choose among the same five. We score all 7,117 pieces with a right-hand
+neighbour on strips and 60 random pieces per page and side on cross-cut and micro-cut (12,000 per row). Candidates tied
+for first share the credit. Ranges are 95\% bootstrap intervals over pages (4,000 resamples). The true neighbour is
+among the five in 67.7 to 100\% of cases depending on the setting, which caps both models.
+
+\textbf{Whole page.} The fairer test of a reassembly method is the whole page. Shred-JEPA searches all pieces itself.
+The VLM cannot, so it is blended with its ranker: judge score plus $\alpha$ times ranker score over the ranker's top
+five, with $\alpha$ chosen on validation pages (100 pages for strip-cut, 30 for cross-cut and micro-cut). Its total training
+time is then the judge's plus the ranker's (8.4, 10.8 and 10.5\,h), so we compare it with Shred-JEPA long (8.1, 11.1
+and 12.1\,h).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig3_equal_hours.pdf}
+\caption{Top-1 (\%) on the same 200 test pages per configuration. (a) Choosing among the ranker's five candidates,
+after the same training time. (b) Searching the whole page, with similar total training time; the VLM searches through
+its ranker. The last column is the 95\% bootstrap range of the difference (Shred-JEPA minus VLM); grey ranges include
+zero.}
+\label{fig:equal}
+\end{figure}
+
+\subsection{Results}
+
+\textbf{Same time, same candidates} (Figure~\ref{fig:equal}a). Shred-JEPA is ahead in 8 of 10 settings, by 1.0 to
+52.4 points, level on flat strips (99.7 against 99.8), and behind by 0.9 points on flat cross-cut pieces below
+(97.4 against 98.3). The gap is large for the right-hand neighbour of cross-cut and micro-cut pieces (27 to 52 points),
+where the VLM picks the right candidate only 23 to 39\% of the time. The extra hours helped the VLM most on the piece
+below (flat micro-cut: 77.6 to 95.9\%), much less on the right (flat micro-cut: 34.4 to 38.4\%).
+
+\textbf{Whole page} (Figure~\ref{fig:equal}b). Here the VLM's ranker does most of the work, and the comparison is
+closer. Shred-JEPA long is clearly ahead in 5 settings (by 2.0 to 9.8 points, all the right-hand neighbour of cross-cut
+and micro-cut pieces plus curled cross-cut below), the VLM with its ranker is ahead in 4 (by 0.4 to 3.2 points,
+including curled strips, 36.0 against 39.2), and one is too close to call. The standard, shorter-trained Shred-JEPA
+searching the whole page alone is behind the VLM with its ranker in all 10 settings.
+
+\textbf{Size and running cost} (Table~\ref{tab:cost}). Shred-JEPA has about 1\% of the VLM's parameters. At
+inference it encodes each piece once and scores a whole page with one matrix product. The VLM needs a ranker to
+propose candidates and then one forward pass of a 2-billion-parameter model per candidate: for a micro-cut page of
+2,196 pieces, two sides and five candidates, that is about 22,000 VLM passes for one page.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrcc}
+\toprule
+Model & Parameters & Training hours & Searches a page \\
+& & strip / cross / micro & on its own \\
+\midrule
+Shred-JEPA & 23.2\,M & 4.4 / 6.0 / 6.2 & yes \\
+Shred-JEPA, long & 23.2\,M & 8.1 / 11.1 / 12.1 & yes \\
+VLM judge (Qwen3.5-2B + LoRA) & 2,260\,M & 4.4 / 6.0 / 6.2 & no \\
+VLM judge + ranker & 2,348 / 2,290\,M & 8.4 / 10.8 / 10.5 & via the ranker \\
+\bottomrule
+\end{tabular}
+\caption{Size and training time. The ranker is DINOv3 ViT-B (87.5\,M, strip-cut and cross-cut) or ConvNeXt V2-T
+(29.7\,M, micro-cut). Hours are wall-clock, start to finish.}
+\label{tab:cost}
+\end{table}
+
+\section{Discussion}
+
+\textbf{What the experiment supports.} Given the same training time, a 23-million-parameter self-supervised vision
+model chooses the right neighbour among the same candidates more often than a fine-tuned 2-billion-parameter VLM in 8
+of 10 settings, and it searches a whole page on its own at a small fraction of the cost. For a practitioner who must
+pick one model for this task, the compact model is the better choice.
+
+\textbf{What it does not support.}
+\begin{itemize}
+\item \textbf{It is not unique to Shred-JEPA.} The plain vision rankers also match or beat the VLM alone in 9 of 10
+  settings. The result is about task-trained vision models against a general VLM; JEPA pre-training adds 5 to 8 points over the same
+  architecture started from DINOv3, perhaps partly through its extra training steps (Section~\ref{sec:bench}).
+\item \textbf{Only one VLM was tested this way.} We tested Qwen3.5-2B at equal time. Qwen3.5-4B was tried only in early,
+  shorter runs with the whole-piece layout, and no larger VLM and no text-only language model was trained to equal time. The
+  claim should be ``better than a fine-tuned 2B VLM'', not ``better than VLMs''.
+\item \textbf{Hardware differed.} The strip-cut and cross-cut Shred-JEPA models trained on A100 80\,GB GPUs;
+  the micro-cut Shred-JEPA and every VLM trained on H100 GPUs shared with other jobs, with each process capped at 14\,GB
+  of memory. Hours are wall-clock, so they include the effect of sharing.
+\item \textbf{The VLM may not be at its best.} Its input layout and training pairs were designed by us; a different
+  layout, prompt, resolution or more training could narrow the gap, especially on the piece below, where extra hours
+  helped it most.
+\item \textbf{The shreds are simulated.} Real shreds bring crumpling, scanner or camera noise, mixed pages and lost
+  pieces, none of which DocShred contains.
+\end{itemize}
+
+\textbf{Why might the VLM struggle?} Its errors concentrate on the right-hand neighbour of small particles, where a
+seam is long and narrow and the decisive evidence is a few pixels of torn edge and partial strokes. Reading words helps
+little when a 2\,mm particle holds part of one letter. The vision models train on whole pages, with the other pieces of the same page
+as negatives, which is exactly the decision they are tested on.
+
+\section{Conclusion}
+
+DocShred provides 80,863 pages shredded three ways, flat and curled, with exact ground truth. On it, a compact
+self-supervised model, Shred-JEPA, beats a fine-tuned 2-billion-parameter VLM at equal training time in 8 of 10
+settings while being about 100 times smaller and able to search a whole page alone. A VLM still adds value as a
+re-ranker on top of a vision model, and curled pieces remain far from solved: the best curled strip-cut score is 49\%.
+We release everything needed to build on these results.
+
+\section*{Availability}
+\begin{itemize}
+\item Code, results and this paper: \url{https://github.com/kishordgupta/docshred} (Apache-2.0).
+\item Dataset: \url{https://huggingface.co/datasets/kishor1123/DocShred} (CDLA-Permissive-1.0, derived from DocLayNet);
+  copies on Kaggle.
+\item Models: \url{https://huggingface.co/kishor1123/docshred-dinov3} (DINOv3 ViTs and Shred-JEPA),
+  \url{https://huggingface.co/kishor1123/docshred-convnextv2}, \url{https://huggingface.co/kishor1123/docshred-cnn} and
+  \url{https://huggingface.co/kishor1123/docshred-vlm-judge}, each under the licence of the weights it starts from.
+\end{itemize}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
