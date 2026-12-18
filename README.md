@@ -35,6 +35,13 @@ What this does and does not show:
 
 Every number, with 95% bootstrap ranges: [results/results.md](results/results.md).
 
+## Benchmark for general AI models
+
+The public Kaggle benchmark **[DocShred: Reassembling Shredded Pages](https://www.kaggle.com/benchmarks/kishor1123/docshred-reassembling-shredded-pages)**
+asks large AI models the same question on 150 DocShred test pages: which of five pieces was cut next to this one?
+So far Claude Sonnet 5.5 averages 54% (5 of 6 tasks) and Gemini 3.8 Flash 42%; on the same questions the longer-trained
+Shred-JEPA scores 77%, and a random guess 20%. Code and results: [benchmark/](benchmark).
+
 ## Data and models
 
 The data and trained models are on Hugging Face, with copies on Kaggle; nothing large is stored here.
@@ -80,6 +87,7 @@ python shred.py report.pdf --mode cross --curl natural --preview
 | [`generator/`](generator) | `shred.py` (shred a PDF or text, flat or curled), `make_dataset.py` (built DocShred from DocLayNet), `shredder.html` (the shredder in a browser) |
 | [`train/`](train) | `shredbench` (data loading, models, evaluation), training, scheduling, the VLM judge and the equal-time comparison; see [train/README.md](train/README.md) |
 | [`results/`](results) | every test result, and the equal-time comparison as JSON |
+| [`benchmark/`](benchmark) | the Kaggle benchmark for general AI models: the question builder, the six tasks, and a scheduler that runs them within Kaggle's daily quota |
 | [`notebooks/`](notebooks) | the three Kaggle notebooks: load pages, rebuild them, run Shred-JEPA |
 | [`paper/`](paper) | the white paper (PDF and LaTeX) and the scripts that draw its figures |
 
