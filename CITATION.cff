@@ -7,6 +7,13 @@ authors:
     given-names: "Kishor Datta"
 date-released: 2026-12-17
 version: "1.0"
+doi: "10.13140/RG.2.2.13638.92482"
+identifiers:
+  - type: doi
+    value: "10.13140/RG.2.2.13638.92482"
+    description: "The white paper on ResearchGate"
+  - type: url
+    value: "https://www.researchgate.net/publication/419488219_Shred-JEPA_against_a_Vision-Language_Model_for_Reassembling_Shredded_Documents"
 license: Apache-2.0
 repository-code: "https://github.com/kishordgupta/docshred"
 url: "https://huggingface.co/datasets/kishor1123/DocShred"

@@ -1,8 +1,11 @@
 # DocShred and Shred-JEPA
 
+[![DOI](https://img.shields.io/badge/DOI-10.13140%2FRG.2.2.13638.92482-blue)](https://doi.org/10.13140/RG.2.2.13638.92482)
+
 Putting a shredded page back together comes down to one question asked many times: **which piece belongs next to
 which?** This repository holds everything behind the white paper
-**[Shred-JEPA against a Vision-Language Model for Reassembling Shredded Documents](paper/docshred-whitepaper.pdf)**:
+**[Shred-JEPA against a Vision-Language Model for Reassembling Shredded Documents](paper/docshred-whitepaper.pdf)**
+(DOI [10.13140/RG.2.2.13638.92482](https://doi.org/10.13140/RG.2.2.13638.92482), also on [ResearchGate](https://www.researchgate.net/publication/419488219_Shred-JEPA_against_a_Vision-Language_Model_for_Reassembling_Shredded_Documents)):
 
 - **DocShred**, a 1.46 TB dataset: 80,863 real document pages (DocLayNet) printed on virtual A4 and cut by three
   simulated shredders, 6 mm strips, 4 x 40 mm cross-cut and 2 x 15 mm micro-cut, each also with every piece curled
@@ -89,13 +92,18 @@ python shred.py report.pdf --mode cross --curl natural --preview
 
 ## Citation
 
+Please cite the white paper: Gupta, K. D. (2026). *Shred-JEPA against a Vision-Language Model for Reassembling
+Shredded Documents*. White paper. https://doi.org/10.13140/RG.2.2.13638.92482
+
 ```bibtex
 @techreport{gupta2026shredjepa,
   title       = {Shred-JEPA against a Vision-Language Model for Reassembling Shredded Documents},
   author      = {Gupta, Kishor Datta},
-  institution = {GitHub: kishordgupta/docshred},
+  institution = {ResearchGate},
   type        = {White paper},
-  year        = {2026}
+  year        = {2026},
+  doi         = {10.13140/RG.2.2.13638.92482},
+  url         = {https://doi.org/10.13140/RG.2.2.13638.92482}
 }
 ```
 
