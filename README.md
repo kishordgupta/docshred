@@ -88,6 +88,7 @@ python shred.py report.pdf --mode cross --curl natural --preview
 | [`train/`](train) | `shredbench` (data loading, models, evaluation), training, scheduling, the VLM judge and the equal-time comparison; see [train/README.md](train/README.md) |
 | [`results/`](results) | every test result, and the equal-time comparison as JSON |
 | [`benchmark/`](benchmark) | the Kaggle benchmark for general AI models: the question builder, the six tasks, and a scheduler that runs them within Kaggle's daily quota |
+| [`webdemo/`](webdemo) | a web page that runs the 4-bit Shred-JEPA in the browser, in JavaScript, on sample test pages |
 | [`notebooks/`](notebooks) | the three Kaggle notebooks: load pages, rebuild them, run Shred-JEPA |
 | [`paper/`](paper) | the white paper (PDF and LaTeX) and the scripts that draw its figures |
 

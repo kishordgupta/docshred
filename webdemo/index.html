@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shred-JEPA in your browser</title>
+<!-- Clark Atlanta University's stylesheet, loaded from its own site; the rules below only lay out this page. -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="https://www.cau.edu/themes/custom/idfive_accelerator/idfive-component-library/dist/style.css">
+<style>
+  /* The university's colours and font again, in case its stylesheet does not load. */
+  .demo { --red:var(--color-red, #b40a0a); --gold:var(--color-gold, #f3c12c); --gray:var(--color-gray, #333f48); --pale:var(--color-light-gray2, #e3e1e0);
+    color-scheme:light; background:#fff; color:#000; margin:0; font-family:var(--font-sans-serif, Poppins, sans-serif); line-height:1.6; border-top:10px solid var(--red); }
+  .demo main { max-width:1140px; margin:0 auto; padding:32px 20px 48px; }
+  .demo h1 { font-size:clamp(1.9rem, 4.5vw, 3rem); line-height:1.2; margin:0 0 10px; padding-bottom:14px; border-bottom:5px solid var(--gold); }
+  .demo p { margin:0 0 12px; font-size:1.05rem; } .demo #status { min-height:1.7em; color:var(--gray); }
+  .demo form { display:flex; flex-wrap:wrap; gap:16px; align-items:end; margin:24px 0 16px; }
+  .demo form .form-item { margin:0; flex:1 1 190px; } .demo label { display:block; font-weight:600; font-size:.95rem; margin-bottom:4px; }
+  .demo form select { width:100%; height:52px; line-height:50px; white-space:nowrap; text-overflow:ellipsis; padding:0 58px 0 12px; background-size:52px 52px; background-position:right center; background-repeat:no-repeat; }
+  .demo .button { padding:12px 28px; font-size:1.05rem; min-height:52px; } .demo .button:disabled { background:var(--gray); color:#fff; cursor:default; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:14px; margin:0 0 22px; }
+  .stats div { background:#f1f0ef; border-left:5px solid var(--red); padding:12px 16px; }
+  .stats b { display:block; font-size:1.7rem; font-weight:700; line-height:1.25; font-variant-numeric:tabular-nums; } .stats span { font-size:.9rem; color:var(--gray); font-weight:500; }
+  .views { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap:20px; align-items:start; }
+  .demo figure { margin:0; min-width:0; } .demo figcaption { font-size:1rem; font-weight:600; margin:0 0 8px; padding:0; color:#000; }
+  .demo canvas { width:100%; height:auto; display:block; background:#808080; }
+  .key::before { content:""; display:inline-block; width:16px; height:5px; margin:0 5px 3px 6px; background:var(--c); }
+  .demo footer { margin-top:36px; padding-top:16px; border-top:1px solid var(--pale); } .demo footer p { font-size:.88rem; color:var(--gray); max-width:none; }
+</style>
+</head>
+<body class="demo">
+<main>
+  <h1>Putting a shredded page back together, in your browser</h1>
+  <p>Shred-JEPA, a small neural network, finds which pieces of a shredded page belong next to each other. This page downloads
+    it once (15.6 MB) and runs it on your own device in JavaScript; no server does any of the matching.</p>
+  <form id="form">
+    <div class="form-item"><label for="cfg">Shredder</label><select id="cfg"><option value="strip">Strip-cut</option><option value="cross">Cross-cut</option></select></div>
+    <div class="form-item"><label for="shape">Pieces</label><select id="shape"><option value="flat">Flat</option><option value="curled">Curled</option></select></div>
+    <div class="form-item"><label for="page">Test page</label><select id="page"><option>1</option><option>2</option><option>3</option></select></div>
+    <div class="form-item"><label for="ep">Run on</label><select id="ep"><option value="webgpu">Graphics chip</option><option value="wasm">Processor</option></select></div>
+    <button id="go" class="button">Match the pieces</button>
+  </form>
+  <p id="status" role="status"></p>
+  <div class="stats" id="stats"></div>
+  <div class="views">
+    <figure><figcaption>The pieces, in random order</figcaption><canvas id="before"></canvas></figure>
+    <figure><figcaption id="cap">Result</figcaption><canvas id="after"></canvas></figure>
+  </div>
+  <footer>
+    <p>The pages were shredded by a simulated shredder. <a href="https://github.com/kishordgupta/docshred">Code and white paper</a> ·
+      <a href="https://huggingface.co/kishor1123/docshred-dinov3">Models</a> (Built with DINOv3; DINOv3 License) ·
+      Pages from <a href="https://github.com/DS4SD/DocLayNet">DocLayNet</a> (CDLA-Permissive-1.0).</p>
+  </footer>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<script>
+const $ = id => document.getElementById(id), GREY = "#808080", DIM = 256;
+// The 4-bit models: from Hugging Face, or from a local models/ folder if that does not answer.
+const MODELS = [c => `https://huggingface.co/kishor1123/docshred-dinov3/resolve/main/quantized/${c}/jepa_s_ft_long/onnx/int4.onnx`, c => `models/${c}.onnx`];
+ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(8, navigator.hardwareConcurrency || 4) : 1;
+if (!navigator.gpu) { $("ep").value = "wasm"; $("ep").options[0].disabled = true; }
+
+let page = null, order = [];
+const sessions = {};
+
+const got = r => { if (!r.ok) throw new Error("a sample page is missing."); return r; };
+
+async function getPage(name) {
+  const [meta, blob] = await Promise.all([fetch(`pages/${name}.json`).then(got).then(r => r.json()), fetch(`pages/${name}.webp`).then(got).then(r => r.blob())]);
+  const img = await createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+  const c = new OffscreenCanvas(img.width, img.height), g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(img, 0, 0);
+  return { ...meta, sheet: c, g };
+}
+
+// Pieces first..first+count as the model wants them: uint8, count x 3 x h x w.
+function tensorOf(p, first, count) {
+  const { h, w, cols } = p, out = new Uint8Array(count * 3 * h * w);
+  for (let k = 0; k < count; k++) {
+    const i = first + k, px = p.g.getImageData((i % cols) * w, Math.floor(i / cols) * h, w, h).data, n = h * w, at = k * 3 * n;
+    for (let j = 0; j < n; j++) { out[at + j] = px[4 * j]; out[at + n + j] = px[4 * j + 1]; out[at + 2 * n + j] = px[4 * j + 2]; }
+  }
+  return new ort.Tensor("uint8", out, [count, 3, h, w]);
+}
+
+async function sessionFor(cfg, ep) {
+  const key = cfg + ep;
+  if (!sessions[key]) {
+    let model = null;
+    for (const url of MODELS) {
+      const r = await fetch(url(cfg)).catch(() => null);
+      if (r && r.ok) { model = await r.arrayBuffer(); break; }
+    }
+    if (!model) throw new Error("the model could not be downloaded.");
+    sessions[key] = await ort.InferenceSession.create(model, { executionProviders: [ep] });
+  }
+  return sessions[key];
+}
+
+// One vector per piece and side (left, right, top, bottom).
+async function embed(p, s, onStep) {
+  const V = new Float32Array(p.n * 4 * DIM), step = p.h * p.w > 1e5 ? 4 : 32;
+  for (let i = 0; i < p.n; i += step) {
+    const r = await s.run({ pieces: tensorOf(p, i, Math.min(step, p.n - i)) });
+    V.set(r.sides.data, i * 4 * DIM);
+    onStep(Math.min(p.n, i + step));
+  }
+  return V;
+}
+
+// S[i * n + j]: how well side b of piece j continues side a of piece i.
+function scores(V, n, a, b) {
+  const S = new Float32Array(n * n);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    if (i === j) { S[i * n + j] = -Infinity; continue; }
+    let t = 0; const x = (i * 4 + a) * DIM, y = (j * 4 + b) * DIM;
+    for (let k = 0; k < DIM; k++) t += V[x + k] * V[y + k];
+    S[i * n + j] = t;
+  }
+  return S;
+}
+
+function top1(S, n, pairs) {
+  const truth = new Map(), pick = new Map();
+  for (const [i, j] of pairs) { if (!truth.has(i)) truth.set(i, new Set()); truth.get(i).add(j); }
+  let good = 0;
+  for (const [i, ok] of truth) {
+    let b = 0; for (let j = 1; j < n; j++) if (S[i * n + j] > S[i * n + b]) b = j;
+    pick.set(i, ok.has(b)); good += ok.has(b);
+  }
+  return { share: good / truth.size, pick };
+}
+
+// Strip order: join the best-scoring ends first, then move runs of strips while that raises the total score.
+function solve(S, n) {
+  const next = Array(n).fill(-1), prev = Array(n).fill(-1), root = [...Array(n).keys()];
+  const find = i => root[i] === i ? i : (root[i] = find(root[i]));
+  const e = []; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (i !== j) e.push([S[i * n + j], i, j]);
+  e.sort((a, b) => b[0] - a[0]);
+  for (const [, i, j] of e) if (next[i] < 0 && prev[j] < 0 && find(i) !== find(j)) { next[i] = j; prev[j] = i; root[find(i)] = find(j); }
+  let path = []; for (let i = prev.indexOf(-1); i >= 0; i = next[i]) path.push(i);
+  const total = o => { let t = 0; for (let k = 1; k < o.length; k++) t += S[o[k - 1] * n + o[k]]; return t; };
+  for (let best = total(path), better = true; better;) {
+    better = false;
+    for (let len = 1; len < n && !better; len++) for (let a = 0; a + len <= n && !better; a++) {
+      const run = path.slice(a, a + len), rest = path.slice(0, a).concat(path.slice(a + len));
+      for (let k = 0; k <= rest.length; k++) {
+        const o = rest.slice(0, k).concat(run, rest.slice(k)), t = total(o);
+        if (t > best + 1e-6) { path = o; best = t; better = true; break; }
+      }
+    }
+  }
+  return path;
+}
+
+function drawRow(cv, p, seq) {
+  const cw = p.shape === "flat" ? 20 : Math.min(p.w, 120), perRow = p.shape === "flat" ? p.n : 10, rows = Math.ceil(p.n / perRow);
+  cv.width = perRow * cw; cv.height = rows * p.h;
+  const g = cv.getContext("2d"); g.fillStyle = GREY; g.fillRect(0, 0, cv.width, cv.height);
+  seq.forEach((i, k) => g.drawImage(p.sheet, (i % p.cols) * p.w + (p.w - cw) / 2, Math.floor(i / p.cols) * p.h, cw, p.h,
+    (k % perRow) * cw, Math.floor(k / perRow) * p.h, cw, p.h));
+}
+
+function drawGrid(cv, p, seq) {
+  const per = Math.floor(900 / p.w), rows = Math.ceil(p.n / per);
+  cv.width = per * p.w; cv.height = rows * p.h;
+  const g = cv.getContext("2d"); g.fillStyle = GREY; g.fillRect(0, 0, cv.width, cv.height);
+  seq.forEach((i, k) => g.drawImage(p.sheet, (i % p.cols) * p.w, Math.floor(i / p.cols) * p.h, p.w, p.h, (k % per) * p.w, Math.floor(k / per) * p.h, p.w, p.h));
+}
+
+// The page with every piece at its true place; right-hand edges marked by whether the model found the neighbour.
+function drawMatches(cv, p, pick) {
+  cv.width = Math.ceil(Math.max(...p.pos.map(b => b[0] + b[2]))) + 4; cv.height = Math.ceil(Math.max(...p.pos.map(b => b[1] + b[3]))) + 4;
+  const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height);
+  p.pos.forEach(([x, y, w, h], i) => {
+    const sw = Math.min(w, p.w), sh = Math.min(h, p.h), sx = (i % p.cols) * p.w + (p.w - sw) / 2, sy = Math.floor(i / p.cols) * p.h + (p.h - sh) / 2;
+    if (p.shape === "flat") g.drawImage(p.sheet, sx, sy, sw, sh, x, y, sw, sh);
+  });
+  p.pos.forEach(([x, y, w, h], i) => { if (pick.has(i)) { g.fillStyle = pick.get(i) ? "#0a9a55" : "#e0331c"; g.fillRect(x + w - 3, y + 4, 5, h - 8); } });
+}
+
+const shuffle = n => { const o = [...Array(n).keys()]; for (let i = n - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [o[i], o[j]] = [o[j], o[i]]; } return o; };
+const pct = v => (100 * v).toFixed(1) + "%";
+
+async function show() {
+  $("stats").innerHTML = ""; $("cap").textContent = "Result"; $("after").width = $("after").height = 1;
+  try { page = await getPage(`${$("cfg").value}_${$("shape").value}_${$("page").value}`); }
+  catch (e) { page = null; $("status").textContent = "This did not work: " + e.message; return; }
+  order = shuffle(page.n);
+  (page.config === "strip" ? drawRow : drawGrid)($("before"), page, order);
+  $("status").textContent = `${page.n} pieces of one test page, cut ${page.config === "strip" ? "into 6 mm strips" : "into 4 × 40 mm pieces"}.`;
+}
+
+async function run() {
+  if (!page) await show();
+  if (!page) return;
+  $("go").disabled = true;
+  try {
+    const p = page, ep = $("ep").value;
+    $("stats").innerHTML = "";
+    $("status").textContent = sessions[p.config + ep] ? "Starting…" : "Downloading the model (15.6 MB)…";
+    let t = performance.now(); const fresh = !sessions[p.config + ep], s = await sessionFor(p.config, ep), load = performance.now() - t;
+    await s.run({ pieces: tensorOf(p, 0, 1) });                 // the first run also prepares the graphics chip
+    t = performance.now();
+    const V = await embed(p, s, k => { $("status").textContent = `Looking at piece ${k} of ${p.n}…`; });
+    const look = performance.now() - t;
+    t = performance.now();
+    const R = scores(V, p.n, 1, 0), right = top1(R, p.n, p.pairs.right), below = p.pairs.below && top1(scores(V, p.n, 3, 2), p.n, p.pairs.below);
+    let cards = [[pct(right.share), "right-hand neighbours found"]], res = { ep, load, look, right: right.share };
+    if (below) { cards.push([pct(below.share), "pieces below found"]); res.below = below.share; }
+    if (p.config === "strip") {
+      const path = solve(R, p.n), truth = new Set(p.pairs.right.map(String)), good = path.slice(1).filter((j, k) => truth.has([path[k], j].join())).length;
+      drawRow($("after"), p, path); res.joins = good; res.of = p.n - 1;
+      $("cap").textContent = good === p.n - 1 ? "Put back in order by the model: every strip is right" : `Put back in order by the model: ${good} of ${p.n - 1} joins are right`;
+    } else {
+      drawMatches($("after"), p, right.pick);
+      $("cap").innerHTML = 'Pieces at their true places. Right-hand neighbour: <span class="key" style="--c:#0a9a55">found</span> <span class="key" style="--c:#e0331c">missed</span>';
+    }
+    cards.push([(look / 1000).toFixed(2) + " s", `for ${p.n} pieces (${Math.round(p.n / look * 1000)} a second)`], [fresh ? (load / 1000).toFixed(2) + " s" : "Ready", fresh ? "to download and start the model" : "model already loaded"]);
+    $("stats").innerHTML = cards.map(([b, l]) => `<div><b>${b}</b><span>${l}</span></div>`).join("");
+    $("status").textContent = `Done, on the ${ep === "webgpu" ? "graphics chip" : "processor"}.`;
+    return res;
+  } catch (e) { $("status").textContent = "This did not work: " + e.message; throw e; }
+  finally { $("go").disabled = false; }
+}
+for (const id of ["cfg", "shape", "page"]) $(id).onchange = show;
+$("form").onsubmit = e => { e.preventDefault(); run(); };
+show();
+</script>
+</body>
+</html>
