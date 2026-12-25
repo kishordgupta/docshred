@@ -42,7 +42,7 @@ Every number, with 95% bootstrap ranges: [results/results.md](results/results.md
 
 The public Kaggle benchmark **[DocShred: Reassembling Shredded Pages](https://www.kaggle.com/benchmarks/kishor1123/docshred-reassembling-shredded-pages)**
 asks large AI models the same question on 150 DocShred test pages: which of five pieces was cut next to this one?
-So far Claude Sonnet 5.5 averages 54% (5 of 6 tasks) and Gemini 3.8 Flash 42%; on the same questions the longer-trained
+So far Claude Sonnet 5.5 averages 51% and Gemini 3.8 Flash 42%; on the same questions the longer-trained
 Shred-JEPA scores 77%, and a random guess 20%. Code and results: [benchmark/](benchmark).
 
 ## Data and models

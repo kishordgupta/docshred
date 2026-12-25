@@ -57,12 +57,12 @@ DocShred's own models on the same questions, choosing among the same five candid
 
 ## Results so far
 
-On 17 December 2026; the [leaderboard](https://www.kaggle.com/benchmarks/kishor1123/docshred-reassembling-shredded-pages)
+On 18 December 2026; the [leaderboard](https://www.kaggle.com/benchmarks/kishor1123/docshred-reassembling-shredded-pages)
 has the current results.
 
 | Model | strip flat | strip curled | cross flat | cross curled | micro flat | micro curled | average |
 |---|---|---|---|---|---|---|---|
-| Claude Sonnet 5.5 | 100% | 52% | 44% | 44% | 32% | not yet run | 54% (5 tasks) |
+| Claude Sonnet 5.5 | 100% | 52% | 44% | 44% | 32% | 32% | 51% |
 | Gemini 3.8 Flash | 96% | 40% | 24% | 32% | 32% | 28% | 42% |
 
 With 25 questions per task, a task's score is uncertain by up to about 20 points either way, and an average over all
