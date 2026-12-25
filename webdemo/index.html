@@ -18,6 +18,13 @@
   .demo form .form-item { margin:0; flex:1 1 190px; } .demo label { display:block; font-weight:600; font-size:.95rem; margin-bottom:4px; }
   .demo form select { width:100%; height:52px; line-height:50px; white-space:nowrap; text-overflow:ellipsis; padding:0 58px 0 12px; background-size:52px 52px; background-position:right center; background-repeat:no-repeat; }
   .demo .button { padding:12px 28px; font-size:1.05rem; min-height:52px; } .demo .button:disabled { background:var(--gray); color:#fff; cursor:default; }
+  .own { border:2px dashed var(--gray); padding:18px 20px; margin:0 0 20px; } .own.over { border-color:var(--red); background:#f1f0ef; }
+  .own p { margin:0 0 14px; } .own .pick { display:flex; flex-wrap:wrap; gap:14px 20px; align-items:center; }
+  .own .button { width:auto; margin:0; display:inline-block; cursor:pointer; } .own label.res { display:flex; gap:10px; align-items:center; margin:0; }
+  .own input[type=file] { position:absolute; width:1px; height:1px; opacity:0; } .own input[type=file]:focus-visible + label { outline:3px solid #000; outline-offset:3px; }
+  .own input[type=number] { width:125px; height:46px; padding:0 10px; margin:0; font:inherit; font-weight:400; border:1px solid var(--gray); background:#fff; color:#000; }
+  .own .plain { background:none; border:0; padding:8px 0; font:inherit; font-weight:600; color:var(--red); text-decoration:underline; cursor:pointer; } .own [hidden] { display:none !important; }
+  .names { margin-top:20px; } .names summary { cursor:pointer; font-weight:600; } .names ol { columns:260px; margin:10px 0 0; padding-left:3em; font-size:.9rem; } .names li { overflow-wrap:anywhere; }
   .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:14px; margin:0 0 22px; }
   .stats div { background:#f1f0ef; border-left:5px solid var(--red); padding:12px 16px; }
   .stats b { display:block; font-size:1.7rem; font-weight:700; line-height:1.25; font-variant-numeric:tabular-nums; } .stats span { font-size:.9rem; color:var(--gray); font-weight:500; }
@@ -35,17 +42,28 @@
     it once (15.6 MB) and runs it on your own device in JavaScript; no server does any of the matching.</p>
   <form id="form">
     <div class="form-item"><label for="cfg">Shredder</label><select id="cfg"><option value="strip">Strip-cut</option><option value="cross">Cross-cut</option></select></div>
-    <div class="form-item"><label for="shape">Pieces</label><select id="shape"><option value="flat">Flat</option><option value="curled">Curled</option></select></div>
-    <div class="form-item"><label for="page">Test page</label><select id="page"><option>1</option><option>2</option><option>3</option></select></div>
+    <div class="form-item"><label for="shape">Paper</label><select id="shape"><option value="flat">Flat</option><option value="curled">Curled</option></select></div>
+    <div class="form-item"><label for="page">Pieces from</label><select id="page"><option value="1">Sample page 1</option><option value="2">Sample page 2</option><option value="3">Sample page 3</option><option value="own">My own images</option></select></div>
     <div class="form-item"><label for="ep">Run on</label><select id="ep"><option value="webgpu">Graphics chip</option><option value="wasm">Processor</option></select></div>
     <button id="go" class="button">Match the pieces</button>
   </form>
+  <div class="own" id="own">
+    <p><strong>Try your own pieces.</strong> Choose several PNG images, or drop them here: one upright piece per image, with a transparent
+      background. They stay on your device. The model learned from shredded pages, so pictures
+      cut along perfectly straight lines match less well. No pieces yet? <a href="../generator/shredder.html">Shred a PDF</a> and unzip the result.</p>
+    <div class="pick">
+      <input type="file" id="files" multiple accept="image/png,image/webp,image/jpeg"><label class="button" for="files">Choose PNG pieces</label>
+      <label class="res" id="res" hidden>Resolution (dpi) <input type="number" id="dpi" min="30" max="2400" placeholder="Automatic"></label>
+      <button type="button" class="plain" id="clear" hidden>Remove my images</button>
+    </div>
+  </div>
   <p id="status" role="status"></p>
   <div class="stats" id="stats"></div>
   <div class="views">
     <figure><figcaption>The pieces, in random order</figcaption><canvas id="before"></canvas></figure>
     <figure><figcaption id="cap">Result</figcaption><canvas id="after"></canvas></figure>
   </div>
+  <details class="names" id="names" hidden><summary></summary><ol></ol></details>
   <footer>
     <p>The pages were shredded by a simulated shredder. <a href="https://github.com/kishordgupta/docshred">Code and white paper</a> ·
       <a href="https://huggingface.co/kishor1123/docshred-dinov3">Models</a> (Built with DINOv3; DINOv3 License) ·
@@ -61,7 +79,7 @@ ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/di
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(8, navigator.hardwareConcurrency || 4) : 1;
 if (!navigator.gpu) { $("ep").value = "wasm"; $("ep").options[0].disabled = true; }
 
-let page = null, order = [];
+let page = null, order = [], turn = 0;
 const sessions = {};
 
 const got = r => { if (!r.ok) throw new Error("a sample page is missing."); return r; };
@@ -72,6 +90,85 @@ async function getPage(name) {
   const c = new OffscreenCanvas(img.width, img.height), g = c.getContext("2d", { willReadFrequently: true });
   g.drawImage(img, 0, 0);
   return { ...meta, sheet: c, g };
+}
+
+// ---- The visitor's own pieces. As in training, each lies in the middle of a grey canvas: strips at 75 dpi, cross-cut pieces at 150.
+const SPEC = { strip: { dpi: 75, flat: [896, 32], curled: [896, 384], mm: 297, most: 120 }, cross: { dpi: 150, flat: [256, 32], curled: [256, 128], mm: 40.8, most: 800 } };
+let mine = [], unread = 0;
+
+// One image without its transparent margin. Very large images are kept smaller; w and h stay the original size.
+async function readPiece(file) {
+  const img = await createImageBitmap(file, { colorSpaceConversion: "none" }), k = Math.min(1, 2400 / Math.max(img.width, img.height));
+  const c = new OffscreenCanvas(Math.max(1, Math.round(img.width * k)), Math.max(1, Math.round(img.height * k))), g = c.getContext("2d", { willReadFrequently: true });
+  g.imageSmoothingQuality = "high"; g.drawImage(img, 0, 0, c.width, c.height); img.close();
+  const { width: W, height: H } = c, a = g.getImageData(0, 0, W, H).data;
+  let x0 = W, y0 = H, x1 = -1, y1 = -1, solid = true;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (a[4 * (y * W + x) + 3] < 8) { solid = false; continue; }
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  if (x1 < 0) throw new Error("empty image");
+  const t = new OffscreenCanvas(x1 - x0 + 1, y1 - y0 + 1);
+  t.getContext("2d", { willReadFrequently: true }).drawImage(c, -x0, -y0);
+  return { name: file.name, bmp: t, w: t.width / k, h: t.height / k, solid };
+}
+
+// The resolution, if the visitor gives none: most pieces are as tall as the shredder leaves them (an A4 page, or 40 mm and
+// the slant of the cut). Curled strips look shorter than they are, so for them it is a guess: what our shredder saves.
+function guessDpi(cfg, shape) {
+  if (cfg === "strip" && shape === "curled") return 200;
+  const h = mine.map(m => m.h).sort((a, b) => a - b);
+  return h[shape === "curled" ? h.length - 1 : Math.floor(0.9 * (h.length - 1))] / (SPEC[cfg].mm / 25.4);
+}
+
+// One piece at w x h pixels on grey, scaled like the training images (Pillow's bilinear filter); browsers scale in their own ways.
+function scaled(bmp, w, h) {
+  const W = bmp.width, H = bmp.height, a = bmp.getContext("2d").getImageData(0, 0, W, H).data, src = new Float32Array(W * H * 4);
+  for (let i = 0; i < src.length; i += 4) { const t = a[i + 3] / 255; src[i] = a[i] * t; src[i + 1] = a[i + 1] * t; src[i + 2] = a[i + 2] * t; src[i + 3] = t; }
+  const pass = (src, from, to, lines, step, jump) => {            // along rows (step 1, jump W) or columns (step w, jump 1)
+    const out = new Float32Array(to * lines * 4), r = from / to, reach = Math.max(1, r);
+    for (let k = 0; k < to; k++) {
+      const c = (k + 0.5) * r, lo = Math.max(0, Math.round(c - reach)), hi = Math.min(from, Math.round(c + reach)), f = [];
+      for (let x = lo; x < hi; x++) f.push(Math.max(0, 1 - Math.abs(x + 0.5 - c) / reach));
+      const sum = f.reduce((p, q) => p + q, 0);
+      for (let l = 0; l < lines; l++) for (let x = lo; x < hi; x++) {
+        const q = f[x - lo] / sum, i = 4 * (x * step + l * jump), o = 4 * (step === 1 ? l * to + k : k * lines + l);
+        out[o] += q * src[i]; out[o + 1] += q * src[i + 1]; out[o + 2] += q * src[i + 2]; out[o + 3] += q * src[i + 3];
+      }
+    }
+    return out;
+  };
+  const px = pass(pass(src, W, w, H, 1, W), H, h, w, w, 1), out = new ImageData(w, h);
+  for (let i = 0; i < px.length; i += 4) { const g = 128 * (1 - px[i + 3]); for (let c = 0; c < 3; c++) out.data[i + c] = Math.round(px[i + c] + g); out.data[i + 3] = 255; }
+  return out;
+}
+
+// Flat strips wider than a shredder's are shown to the model as two 6 mm strips, their left and right edges: it learned on
+// strips of that width, and only the edges decide a match.
+function ownPage(cfg, shape, dpi) {
+  const spec = SPEC[cfg], n = mine.length, scale = spec.dpi / dpi, [h, w] = spec[shape], EDGE = 20;
+  const split = cfg === "strip" && shape === "flat" && Math.max(...mine.map(m => m.w)) * scale > 24, tiles = split ? 2 * n : n;
+  const cols = Math.min(tiles, Math.floor(4096 / w)), sheet = new OffscreenCanvas(cols * w, Math.ceil(tiles / cols) * h), g = sheet.getContext("2d", { willReadFrequently: true });
+  g.fillStyle = GREY; g.fillRect(0, 0, sheet.width, sheet.height);
+  const box = mine.map((m, i) => {
+    const s = Math.min(scale, split ? Infinity : w / m.w, h / m.h), bw = Math.max(1, Math.round(m.w * s)), bh = Math.max(1, Math.round(m.h * s));
+    const img = scaled(m.bmp, bw, bh), cw = split ? Math.min(EDGE, bw) : bw;
+    for (const [tile, from] of split ? [[i, 0], [n + i, bw - cw]] : [[i, 0]])
+      g.putImageData(img, (tile % cols) * w + Math.floor((w - cw) / 2) - from, Math.floor(tile / cols) * h + Math.floor((h - bh) / 2), from, 0, cw, bh);
+    return [bw, bh];
+  });
+  return { own: true, config: cfg, shape, n, tiles, h, w, cols, box, names: mine.map(m => m.name), bmps: mine.map(m => m.bmp), sheet, g };
+}
+
+async function addFiles(list) {
+  const files = [...list]; if (!files.length) return;
+  const got = []; $("page").value = "own"; $("go").disabled = true; unread = 0; turn++;
+  for (const [k, f] of files.entries()) {
+    if (k % 20 === 0) $("status").textContent = `Reading image ${k + 1} of ${files.length}…`;
+    try { got.push(await readPiece(f)); } catch { unread++; }
+  }
+  mine = mine.concat(got); $("go").disabled = false;
+  await show();
 }
 
 // Pieces first..first+count as the model wants them: uint8, count x 3 x h x w.
@@ -100,12 +197,13 @@ async function sessionFor(cfg, ep) {
 
 // One vector per piece and side (left, right, top, bottom).
 async function embed(p, s, onStep) {
-  const V = new Float32Array(p.n * 4 * DIM), step = p.h * p.w > 1e5 ? 4 : 32;
-  for (let i = 0; i < p.n; i += step) {
-    const r = await s.run({ pieces: tensorOf(p, i, Math.min(step, p.n - i)) });
+  const T = p.tiles || p.n, V = new Float32Array(T * 4 * DIM), step = p.h * p.w > 1e5 ? 4 : 32;
+  for (let i = 0; i < T; i += step) {
+    const r = await s.run({ pieces: tensorOf(p, i, Math.min(step, T - i)) });
     V.set(r.sides.data, i * 4 * DIM);
-    onStep(Math.min(p.n, i + step));
+    onStep(Math.min(p.n, Math.round((i + step) * p.n / T)));
   }
+  for (let i = p.n; i < T; i++) V.copyWithin(((i - p.n) * 4 + 1) * DIM, (i * 4 + 1) * DIM, (i * 4 + 2) * DIM);     // wide strips: the right side comes from the right edge
   return V;
 }
 
@@ -140,14 +238,14 @@ function solve(S, n) {
   e.sort((a, b) => b[0] - a[0]);
   for (const [, i, j] of e) if (next[i] < 0 && prev[j] < 0 && find(i) !== find(j)) { next[i] = j; prev[j] = i; root[find(i)] = find(j); }
   let path = []; for (let i = prev.indexOf(-1); i >= 0; i = next[i]) path.push(i);
-  const total = o => { let t = 0; for (let k = 1; k < o.length; k++) t += S[o[k - 1] * n + o[k]]; return t; };
-  for (let best = total(path), better = true; better;) {
+  const at = (i, j) => i === undefined || j === undefined ? 0 : S[i * n + j];
+  for (let better = true; better;) {
     better = false;
     for (let len = 1; len < n && !better; len++) for (let a = 0; a + len <= n && !better; a++) {
-      const run = path.slice(a, a + len), rest = path.slice(0, a).concat(path.slice(a + len));
-      for (let k = 0; k <= rest.length; k++) {
-        const o = rest.slice(0, k).concat(run, rest.slice(k)), t = total(o);
-        if (t > best + 1e-6) { path = o; best = t; better = true; break; }
+      const run = path.slice(a, a + len), rest = path.slice(0, a).concat(path.slice(a + len)), from = run[0], to = run[len - 1];
+      const now = at(rest[a - 1], from) + at(to, rest[a]) - at(rest[a - 1], rest[a]);
+      for (let k = 0; k <= rest.length; k++) if (at(rest[k - 1], from) + at(to, rest[k]) - at(rest[k - 1], rest[k]) > now + 1e-6) {
+        path = rest.slice(0, k).concat(run, rest.slice(k)); better = true; break;
       }
     }
   }
@@ -169,6 +267,38 @@ function drawGrid(cv, p, seq) {
   seq.forEach((i, k) => g.drawImage(p.sheet, (i % p.cols) * p.w, Math.floor(i / p.cols) * p.h, p.w, p.h, (k % per) * p.w, Math.floor(k / per) * p.h, p.w, p.h));
 }
 
+// Own strips side by side, from the original images; a new row starts when one is full.
+function drawOwn(cv, p, seq, gap) {
+  const f = 1.5, full = p.shape === "flat" ? 1600 : 1000, spots = []; let x = 0, y = 0, W = 1;
+  for (const i of seq) {
+    if (x && x + p.box[i][0] > full) { x = 0; y += p.h; }
+    spots.push([i, x, y + (p.h - p.box[i][1]) / 2]); x += p.box[i][0] + gap; W = Math.max(W, x - gap);
+  }
+  cv.width = Math.ceil(W * f); cv.height = Math.ceil((y + p.h) * f);
+  const g = cv.getContext("2d"); g.fillStyle = GREY; g.fillRect(0, 0, cv.width, cv.height); g.imageSmoothingQuality = "high";
+  for (const [i, x, y] of spots) g.drawImage(p.bmps[i], x * f, y * f, p.box[i][0] * f, p.box[i][1] * f);
+}
+
+const best = (S, n, i) => { let b = 0; for (let j = 1; j < n; j++) if (S[i * n + j] > S[i * n + b]) b = j; return b; };
+
+// Own cross-cut pieces: a piece with the model's choice to its right and below it, surest choices first.
+function drawPairs(cv, p, R, B, most = 60) {
+  const all = [...Array(p.n).keys()].map(i => { const r = best(R, p.n, i), b = best(B, p.n, i); return { i, r, b, s: R[i * p.n + r] + B[i * p.n + b] }; });
+  const few = [...all].sort((x, y) => y.s - x.s).slice(0, most), cw = 2 * Math.max(...p.box.map(b => b[0])) + 36, ch = 2 * Math.max(...p.box.map(b => b[1])) + 56;
+  const per = Math.max(1, Math.min(few.length, Math.floor(1100 / cw))); cv.width = per * cw; cv.height = Math.ceil(few.length / per) * ch;
+  const g = cv.getContext("2d"); g.fillStyle = GREY; g.fillRect(0, 0, cv.width, cv.height); g.imageSmoothingQuality = "high";
+  few.forEach(({ i, r, b }, k) => {
+    const x = (k % per) * cw + 18, y = Math.floor(k / per) * ch + 28, [w, h] = p.box[i], put = (j, x, y) => g.drawImage(p.bmps[j], x, y, ...p.box[j]);
+    put(i, x, y); put(r, x + w + 1, y + (h - p.box[r][1]) / 2); put(b, x + (w - p.box[b][0]) / 2, y + h + 1);
+  });
+  return all;
+}
+
+function listNames(title, lines) {
+  $("names").hidden = !lines.length; $("names").querySelector("summary").textContent = title;
+  $("names").querySelector("ol").replaceChildren(...lines.map(t => Object.assign(document.createElement("li"), { textContent: t })));
+}
+
 // The page with every piece at its true place; right-hand edges marked by whether the model found the neighbour.
 function drawMatches(cv, p, pick) {
   cv.width = Math.ceil(Math.max(...p.pos.map(b => b[0] + b[2]))) + 4; cv.height = Math.ceil(Math.max(...p.pos.map(b => b[1] + b[3]))) + 4;
@@ -184,12 +314,34 @@ const shuffle = n => { const o = [...Array(n).keys()]; for (let i = n - 1; i > 0
 const pct = v => (100 * v).toFixed(1) + "%";
 
 async function show() {
-  $("stats").innerHTML = ""; $("cap").textContent = "Result"; $("after").width = $("after").height = 1;
-  try { page = await getPage(`${$("cfg").value}_${$("shape").value}_${$("page").value}`); }
-  catch (e) { page = null; $("status").textContent = "This did not work: " + e.message; return; }
-  order = shuffle(page.n);
+  const mineNow = ++turn;
+  $("stats").innerHTML = ""; $("cap").textContent = "Result"; $("after").width = $("after").height = 1; listNames("", []);
+  $("res").hidden = $("clear").hidden = !mine.length;
+  if ($("page").value === "own") return showOwn();
+  let next;
+  try { next = await getPage(`${$("cfg").value}_${$("shape").value}_${$("page").value}`); }
+  catch (e) { if (mineNow !== turn) return; page = null; $("status").textContent = "This did not work: " + e.message; return; }
+  if (mineNow !== turn) return;                                // something else was chosen meanwhile
+  page = next; order = shuffle(page.n);
   (page.config === "strip" ? drawRow : drawGrid)($("before"), page, order);
   $("status").textContent = `${page.n} pieces of one test page, cut ${page.config === "strip" ? "into 6 mm strips" : "into 4 × 40 mm pieces"}.`;
+}
+
+function showOwn() {
+  page = null; $("before").width = $("before").height = 1;
+  const cfg = $("cfg").value, n = mine.length, most = SPEC[cfg].most, some = (k, one, many) => k === 1 ? one : `${k} ${many}`;
+  const bad = unread ? ` ${some(unread, "One file was not an image and was", "files were not images and were")} skipped.` : "";
+  if (n < 2) { $("status").textContent = (n ? "Choose at least two pieces, one per image." : "Choose your PNG pieces below.") + bad; return; }
+  if (n > most) { $("status").textContent = `You chose ${n} images; this page takes up to ${most} ${cfg === "strip" ? "strips" : "cross-cut pieces"} at a time.`; return; }
+  const shape = $("shape").value, given = +$("dpi").value >= 30 ? Math.min(2400, +$("dpi").value) : 0, dpi = given || guessDpi(cfg, shape);
+  page = ownPage(cfg, shape, dpi);
+  order = shuffle(n);
+  if (cfg === "strip") drawOwn($("before"), page, order, 6); else drawGrid($("before"), page, order);
+  const solid = mine.filter(m => m.solid).length, wide = mine.filter(m => m.w > m.h).length;
+  $("status").textContent = `${n} pieces of your own, read on this device` + (given ? "." : cfg === "strip" && shape === "curled"
+      ? " and taken to be 200 dpi. The size of curled strips does not show it, so enter the resolution if it differs." : ` at about ${Math.round(dpi)} dpi, judging by their height.`) + bad
+    + (solid ? ` ${some(solid, "One image has", "images have")} no transparent background: crop close to the paper, or the model compares the background.` : "")
+    + (wide > n / 2 ? " Most images are wider than tall; turn them so the pieces stand upright." : "");
 }
 
 async function run() {
@@ -205,11 +357,20 @@ async function run() {
     t = performance.now();
     const V = await embed(p, s, k => { $("status").textContent = `Looking at piece ${k} of ${p.n}…`; });
     const look = performance.now() - t;
+    if (page !== p) return;                                     // other pieces were chosen meanwhile
     t = performance.now();
-    const R = scores(V, p.n, 1, 0), right = top1(R, p.n, p.pairs.right), below = p.pairs.below && top1(scores(V, p.n, 3, 2), p.n, p.pairs.below);
-    let cards = [[pct(right.share), "right-hand neighbours found"]], res = { ep, load, look, right: right.share };
+    const R = scores(V, p.n, 1, 0), right = !p.own && top1(R, p.n, p.pairs.right), below = !p.own && p.pairs.below && top1(scores(V, p.n, 3, 2), p.n, p.pairs.below);
+    let cards = p.own ? [] : [[pct(right.share), "right-hand neighbours found"]], res = { ep, load, look, right: right.share };
+    if (p.own && p.config === "strip") {
+      const path = solve(R, p.n); drawOwn($("after"), p, path, p.shape === "flat" ? 0 : 6); res.order = path.map(i => p.names[i]);
+      $("cap").textContent = "Put in order by the model"; listNames("File names in this order, left to right", res.order);
+    } else if (p.own) {
+      const all = drawPairs($("after"), p, R, scores(V, p.n, 3, 2)); res.matches = all.map(m => [m.i, m.r, m.b].map(i => p.names[i]));
+      $("cap").textContent = `Each piece with the model's choice to its right and below it${p.n > 60 ? ": the 60 surest" : ", surest first"}`;
+      listNames("All choices by file name", res.matches.map(([i, r, b]) => `${i}: right ${r}, below ${b}`));
+    }
     if (below) { cards.push([pct(below.share), "pieces below found"]); res.below = below.share; }
-    if (p.config === "strip") {
+    if (p.own) { /* drawn above: no true order is known for these */ } else if (p.config === "strip") {
       const path = solve(R, p.n), truth = new Set(p.pairs.right.map(String)), good = path.slice(1).filter((j, k) => truth.has([path[k], j].join())).length;
       drawRow($("after"), p, path); res.joins = good; res.of = p.n - 1;
       $("cap").textContent = good === p.n - 1 ? "Put back in order by the model: every strip is right" : `Put back in order by the model: ${good} of ${p.n - 1} joins are right`;
@@ -219,12 +380,17 @@ async function run() {
     }
     cards.push([(look / 1000).toFixed(2) + " s", `for ${p.n} pieces (${Math.round(p.n / look * 1000)} a second)`], [fresh ? (load / 1000).toFixed(2) + " s" : "Ready", fresh ? "to download and start the model" : "model already loaded"]);
     $("stats").innerHTML = cards.map(([b, l]) => `<div><b>${b}</b><span>${l}</span></div>`).join("");
-    $("status").textContent = `Done, on the ${ep === "webgpu" ? "graphics chip" : "processor"}.`;
+    $("status").textContent = `Done, on the ${ep === "webgpu" ? "graphics chip" : "processor"}.` + (p.own ? " The page does not know the true order of your pieces, so check the result by eye." : "");
     return res;
   } catch (e) { $("status").textContent = "This did not work: " + e.message; throw e; }
   finally { $("go").disabled = false; }
 }
-for (const id of ["cfg", "shape", "page"]) $(id).onchange = show;
+for (const id of ["cfg", "shape", "page", "dpi"]) $(id).onchange = show;
+$("files").onchange = async e => { const f = [...e.target.files]; e.target.value = ""; await addFiles(f); };
+$("clear").onclick = () => { mine = []; unread = 0; $("dpi").value = ""; $("page").value = "1"; show(); };
+const over = on => e => { e.preventDefault(); $("own").classList.toggle("over", on); };
+addEventListener("dragover", over(true)); addEventListener("dragleave", over(false));
+addEventListener("drop", e => { over(false)(e); addFiles(e.dataTransfer.files); });
 $("form").onsubmit = e => { e.preventDefault(); run(); };
 show();
 </script>

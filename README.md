@@ -2,6 +2,9 @@
 
 [![DOI](https://img.shields.io/badge/DOI-10.13140%2FRG.2.2.13638.92482-blue)](https://doi.org/10.13140/RG.2.2.13638.92482)
 
+**[Try it in your browser](https://kishordgupta.github.io/docshred/webdemo/)**: match the pieces of a sample page, or choose PNG
+images of your own shredded pieces. The model (15.6 MB) runs on your device and your images are not uploaded.
+
 Putting a shredded page back together comes down to one question asked many times: **which piece belongs next to
 which?** This repository holds everything behind the white paper
 **[Shred-JEPA against a Vision-Language Model for Reassembling Shredded Documents](paper/docshred-whitepaper.pdf)**
@@ -88,7 +91,7 @@ python shred.py report.pdf --mode cross --curl natural --preview
 | [`train/`](train) | `shredbench` (data loading, models, evaluation), training, scheduling, the VLM judge and the equal-time comparison; see [train/README.md](train/README.md) |
 | [`results/`](results) | every test result, and the equal-time comparison as JSON |
 | [`benchmark/`](benchmark) | the Kaggle benchmark for general AI models: the question builder, the six tasks, and a scheduler that runs them within Kaggle's daily quota |
-| [`webdemo/`](webdemo) | a web page that runs the 4-bit Shred-JEPA in the browser, in JavaScript, on sample test pages |
+| [`webdemo/`](webdemo) | the [web demo](https://kishordgupta.github.io/docshred/webdemo/): the 4-bit Shred-JEPA in the browser, in JavaScript, on sample test pages or your own PNG pieces |
 | [`notebooks/`](notebooks) | the three Kaggle notebooks: load pages, rebuild them, run Shred-JEPA |
 | [`paper/`](paper) | the white paper (PDF and LaTeX) and the scripts that draw its figures |
 
